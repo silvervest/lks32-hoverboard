@@ -1,0 +1,242 @@
+/* Board support: clocks, pins, UART0 console, SysTick millisecond counter. */
+#include "board.h"
+
+#include "lks32mc08x.h"
+#include "lks32mc08x_gpio.h"
+#include "lks32mc08x_uart.h"
+
+#define MCPWM_MOE (1u << 6)
+#define UART_STT_TX_EMPTY (1u << 0)
+#define UART_IF_RX_DONE (1u << 1)
+
+static volatile uint32_t s_millis;
+
+void SysTick_Handler(void)
+{
+    s_millis++;
+}
+
+uint32_t board_millis(void)
+{
+    return s_millis;
+}
+
+static void delay_cycles(uint32_t n)
+{
+    for (volatile uint32_t i = 0; i < n; i++) {
+        __NOP();
+    }
+}
+
+/* Safe from any context (also called from fault handlers): clear the MCPWM master
+ * output enable so all six gate outputs return to their default (low) level, and
+ * make sure the PWM pins are plain GPIO outputs driven low. */
+void board_outputs_off(void)
+{
+    MCPWM_PRT = 0xDEAD;
+    MCPWM_FAIL &= ~MCPWM_MOE;
+    MCPWM_PRT = 0xCAFE;
+    GPIO1_PDO &= ~(uint32_t)PWM_PINS;
+}
+
+void board_latch_hold(void)
+{
+    GPIO_SetBits(LATCH_PORT, LATCH_PIN);
+}
+
+static void pins_out(GPIO_TypeDef *port, uint32_t pins)
+{
+    GPIO_InitTypeDef g;
+    GPIO_StructInit(&g);
+    g.GPIO_Pin = pins;
+    g.GPIO_Mode = GPIO_Mode_OUT;
+    GPIO_Init(port, &g);
+}
+
+/* A core/system reset on this part does NOT reset peripheral or GPIO registers
+ * (observed: after SYSRESETREQ the stock firmware's MCPWM config, AF3 on the PWM
+ * pins and stray GPIO outputs were all still live). So put every peripheral and
+ * every pin into a known state explicitly, keeping the power latch (P3.2) high
+ * throughout so the master board doesn't drop its own supply.
+ * The analog/PLL registers are left to clocks_init(): clearing SYS_AFE_REG5 while
+ * running from the PLL would stop the clock. */
+static void gpio_port_reset(volatile uint32_t *base, uint32_t keep_out_high)
+{
+    /* Offsets (bytes): PIE 0x00, POE 0x04, PDO 0x0C, PUE 0x10, PODE 0x18,
+     * F3210 0x20, F7654 0x24, FBA98 0x28, FFEDC 0x2C. */
+    base[0x0C / 4] = keep_out_high;            /* PDO: only kept pins high */
+    base[0x04 / 4] = keep_out_high;            /* POE: only kept pins driven */
+    base[0x00 / 4] = 0;                        /* PIE */
+    base[0x10 / 4] = 0;                        /* PUE */
+    base[0x18 / 4] = 0;                        /* PODE */
+    base[0x20 / 4] = 0;                        /* AF0 (GPIO) on every pin */
+    base[0x24 / 4] = 0;
+    base[0x28 / 4] = 0;
+    base[0x2C / 4] = 0;
+}
+
+static void peripherals_reset(void)
+{
+    SYS_WR_PROTECT = 0x7A83;
+    SYS_SFT_RST = 0xFFF; /* assert reset on all peripheral modules (incl. MCPWM, UART, ADC) */
+    SYS_SFT_RST = 0;     /* release */
+    SYS_WR_PROTECT = 0;
+
+    gpio_port_reset((volatile uint32_t *)GPIO0_BASE, 0);
+    gpio_port_reset((volatile uint32_t *)GPIO1_BASE, 0);
+    gpio_port_reset((volatile uint32_t *)GPIO2_BASE, 0);
+    gpio_port_reset((volatile uint32_t *)GPIO3_BASE, LATCH_PIN);
+}
+
+static void clocks_init(void)
+{
+    SYS_WR_PROTECT = 0x7A83;
+    /* Same analog power-up as the stock firmware: PLL, ADC, OPA0/1/3, CMP0, DAC,
+     * temperature sensor. (CMP1 for the hardware over-current trip comes later, F5.) */
+    SYS_AFE_REG5 = 0xB06F;
+    delay_cycles(1000); /* PLL settle; datasheet says 6 us, we're on the 4 MHz RC */
+    SYS_CLK_CFG = 0x1FF; /* PLL, full-speed divider -> 96 MHz */
+    SYS_CLK_DIV2 = 0;    /* UART clock = MCLK */
+    SYS_CLK_FEN = 0x1FF; /* all peripheral clocks */
+    FLASH_CFG |= 0x00080000u; /* prefetch */
+    SYS_WR_PROTECT = 0;
+}
+
+static void uart_init(void)
+{
+    GPIO_InitTypeDef g;
+
+    GPIO_StructInit(&g);
+    g.GPIO_Pin = UART_TX_PIN;
+    g.GPIO_Mode = GPIO_Mode_OUT;
+    GPIO_Init(UART_TX_PORT, &g);
+    GPIO_PinAFConfig(UART_TX_PORT, UART_TX_SRC, AF4_UART);
+
+    GPIO_StructInit(&g);
+    g.GPIO_Pin = UART_RX_PIN;
+    g.GPIO_Mode = GPIO_Mode_IN;
+    g.GPIO_PuPd = GPIO_PuPd_UP;
+    GPIO_Init(UART_RX_PORT, &g);
+    GPIO_PinAFConfig(UART_RX_PORT, UART_RX_SRC, AF4_UART);
+
+    UART_InitTypeDef u;
+    UART_StructInit(&u);
+    u.BaudRate = UART_BAUD;
+    u.WordLength = UART_WORDLENGTH_8b;
+    u.StopBits = UART_STOPBITS_1b;
+    u.FirstSend = UART_FIRSTSEND_LSB;
+    u.ParityMode = UART_Parity_NO;
+    u.IRQEna = 0; /* polled for now */
+    UART_Init(UART0, &u);
+    UART0_IF = 0xFF;
+}
+
+void board_init(void)
+{
+    __disable_irq();
+
+    /* Power stage safe before anything else. */
+    board_outputs_off();
+
+    /* Hold the power latch as early as possible (master board; harmless on the slave). */
+    GPIO3_PDO |= LATCH_PIN;
+    GPIO3_POE |= LATCH_PIN;
+
+    /* Don't trust reset values: a soft/watchdog reset leaves peripherals configured. */
+    peripherals_reset();
+
+    clocks_init();
+
+    /* PWM pins: plain GPIO outputs, driven low (the stock firmware's idle state). */
+    GPIO1_PDO &= ~(uint32_t)PWM_PINS;
+    pins_out(PWM_PORT, PWM_PINS);
+
+    /* Halls: inputs, no internal pull (the board appears to have external pull-ups). */
+    GPIO_InitTypeDef g;
+    GPIO_StructInit(&g);
+    g.GPIO_Pin = HALL_PINS;
+    g.GPIO_Mode = GPIO_Mode_IN;
+    GPIO_Init(HALL_PORT, &g);
+
+    /* LED group 1. */
+    pins_out(GPIO0, LED_P0_PINS);
+    pins_out(GPIO2, LED_P2_PINS);
+    pins_out(GPIO3, LED_P3_PINS);
+    board_leds(0);
+
+    uart_init();
+
+    SysTick_Config(BOARD_MCLK_HZ / 1000u);
+    __enable_irq();
+}
+
+void board_leds(int on)
+{
+    if (on) {
+        GPIO_SetBits(GPIO0, LED_P0_PINS);
+        GPIO_SetBits(GPIO2, LED_P2_PINS);
+        GPIO_SetBits(GPIO3, LED_P3_PINS);
+    } else {
+        GPIO_ResetBits(GPIO0, LED_P0_PINS);
+        GPIO_ResetBits(GPIO2, LED_P2_PINS);
+        GPIO_ResetBits(GPIO3, LED_P3_PINS);
+    }
+}
+
+uint32_t board_hall(void)
+{
+    return (GPIO2_PDI >> HALL_SHIFT) & 7u;
+}
+
+void uart_putc(char c)
+{
+    uint32_t start = s_millis;
+    while (!(UART0_STT & UART_STT_TX_EMPTY)) {
+        if (s_millis - start > 5u) {
+            return; /* never hang the main loop on the console */
+        }
+    }
+    UART0_BUFF = (uint8_t)c;
+}
+
+void uart_puts(const char *s)
+{
+    while (*s) {
+        if (*s == '\n') {
+            uart_putc('\r');
+        }
+        uart_putc(*s++);
+    }
+}
+
+void uart_put_u32(uint32_t v)
+{
+    char buf[11];
+    int i = 10;
+    buf[i] = 0;
+    do {
+        buf[--i] = (char)('0' + v % 10u);
+        v /= 10u;
+    } while (v && i > 0);
+    uart_puts(&buf[i]);
+}
+
+void uart_put_hex32(uint32_t v)
+{
+    static const char hex[] = "0123456789abcdef";
+    char buf[11] = {'0', 'x'};
+    for (int i = 0; i < 8; i++) {
+        buf[2 + i] = hex[(v >> (28 - 4 * i)) & 0xFu];
+    }
+    buf[10] = 0;
+    uart_puts(buf);
+}
+
+int uart_getc(void)
+{
+    if (UART0_IF & UART_IF_RX_DONE) {
+        UART0_IF = UART_IF_RX_DONE;
+        return (int)(UART0_BUFF & 0xFFu);
+    }
+    return -1;
+}

@@ -1,0 +1,3 @@
+[submodule "firmware/third_party/lks32mc08x_gcc"]
+	path = firmware/third_party/lks32mc08x_gcc
+	url = https://github.com/AndyMBD/lks32mc08x_gcc.git

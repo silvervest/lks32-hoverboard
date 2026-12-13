@@ -1,0 +1,18 @@
+# ---- local / editor config (machine-specific paths live here, not in the repo) ----
+.vscode/
+.idea/
+CMakeUserPresets.json
+
+# ---- build outputs ----
+firmware/build/
+build/
+__pycache__/
+*.pyc
+
+# ---- third-party material we don't redistribute ----
+# (The stock firmware dumps in dumps/ ARE included, for reference; see README.)
+# Ghidra decompilation/disassembly of the stock firmware: regenerate with re/scripts/.
+re/out/
+# Vendor datasheet and SVD: download them (see README).
+re/ref/*.pdf
+re/ref/*.svd
