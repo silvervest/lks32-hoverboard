@@ -227,6 +227,10 @@ Runs at 15.625 kHz (T1). It does the following:
 - Clears IF T0/T1.
 
 ### 2.4a Power stage hardware [C] (from the board)
+
+![Power stage](../images/power-stage-swd-header.jpg)
+
+*Top edge: the six MOSFETs, then the R004 bus shunt beside the bulk capacitor. The phase pads are labelled C/B/A, with the wire-colour silkscreen `Y G B` above them. The CSC4161 drivers sit below the pads, the MCU is on the right, and SWD header P1 is at the left.*
 - **MOSFETs:** 6× **Samwin SW056R68E7T**, mounted as mirrored pairs (high + low side per phase). N-channel, TO-252, **68 V**, ~5.8 mΩ at VGS = 10 V, ~100 A, Qg ≈ 102 nC ([datasheet](https://static.chipdip.ru/lib/474/DOC043474361.pdf)). Ample for 7S (29.4 V max) and 10–15 A phase current.
 - **Gate drivers:** 3× **CSC4161** (Wuxi Jingyuan / hxkchips) half-bridge drivers, one per phase, SOP-8 ([datasheet](https://www.hxkchips.com/static/upload/file/20220309/1646832760150284.pdf)).
   - **Pinout:** 1 VCC, **2 HIN**, **3 LIN**, 4 GND, 5 LO, 6 VS, 7 HO, 8 VB.
@@ -549,6 +553,7 @@ P0.5 (CH9) ≥ 461 counts for 0.5 s sets "charging" (`0x200001af`). This disable
 - **Group 2**, board 2 only: P2.11, P2.12, P3.9 in combinations (`FUN_00002190`), probably a battery or status indicator. On board 1 these pins are only ever driven low.
 
 ### 8.6 Buzzer (board 2 only) [C] / [I]
+The buzzer is physically fitted only on the slave board ([photo](../images/chassis-slave-side.jpg)), which matches the firmware.
 - UTIMER0: CFG=0x300 (clock /8 = 12 MHz), TH=6000, so **2.0 kHz**.
 - Output on P0.14 (AF7 TIM0_CH1). CMP1 = 3000 gives 50 % duty (sound); CMP1 = 0 is silent.
 - Patterns are set in `FUN_00003de8`, `FUN_00001ab8` and `FUN_0000441c`.
@@ -656,6 +661,10 @@ There is no firmware read-protect handling; `FLASH_PROTECT` is never written.
 ---
 
 ## 11. Board 1 vs board 2
+
+| Board 1 (master) half | Board 2 (slave) half |
+|---|---|
+| ![Master half](../images/chassis-master-side.jpg) | ![Slave half](../images/chassis-slave-side.jpg) |
 
 The builds share a codebase; the init routines for MCPWM, UART, ADC, clock, CMP and I2C are byte-identical apart from addresses. Differences:
 

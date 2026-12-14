@@ -29,6 +29,15 @@ The goal is to reuse cheap salvaged hoverboard boards as **general-purpose hub-m
 
 Board markings: `TD20073-V1.0`, `PU20220329013`. Two near-identical boards per hoverboard. The **master** has the power button and power latch. The **slave** is powered through the link cable. They run different firmware builds.
 
+| | |
+|---|---|
+| ![Power stage: six Samwin MOSFETs, R004 shunt, phase pads C/B/A, SWD header P1](images/power-stage-swd-header.jpg) | ![LKS32MC088C6T8 close-up](images/mcu-lks32mc088c6t8.jpg) |
+| **Power stage.** Six SW056R68E7T MOSFETs along the top edge, the **R004** bus shunt next to the bulk capacitor, phase pads **A (blue), B (green), C (yellow)** (silkscreen `B G Y` = wire colours), the three CSC4161 gate drivers below them, the MCU on the right, and the unpopulated 4-hole **SWD header P1** (`3.3 C D G`) at the left. | **The MCU**: LKS32MC088C6T8, date code 2203x. |
+| ![Master half of the chassis](images/chassis-master-side.jpg) | ![Slave half of the chassis](images/chassis-slave-side.jpg) |
+| **Master half.** Board with the battery, charger and power-switch wiring. | **Slave half.** This board has the buzzer fitted (only the slave firmware drives it) and a PCB antenna. |
+
+Each half carries a 12 V sealed lead-acid block (two in series = 24 V), with an inline blade fuse and an LED light bar along the edge.
+
 | Item | Finding |
 |---|---|
 | MCU | **Linko LKS32MC088C6T8**: Cortex-M0, 96 MHz (PLL from the internal 4 MHz RC, no crystal), **32 KB flash**, 8 KB RAM, TQFP48. No integrated gate driver. |
@@ -59,6 +68,7 @@ The full pin map, with evidence and confidence tags for every claim, is in [`re/
 | [`dumps/`](dumps/) | Stock firmware of both boards (32 KB each), for reference ([details](#stock-firmware-dumps)) |
 | [`firmware/`](firmware/) | Our firmware (C, GCC + CMake). The Linko SDK is a git submodule in `firmware/third_party/`. |
 | [`tools/`](tools/) | `lksflash.py` (SWD flasher), `lksdiag.py` (live diagnostics), `lksmotor.py` (motor control) |
+| [`images/`](images/) | Board and chassis photos |
 
 ---
 
