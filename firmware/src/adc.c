@@ -32,7 +32,7 @@ void adc_init(void)
     /* Analog pins need nothing else: board_init() leaves every pin with input and
      * output buffers disabled (PIE=POE=0, AF0) except the ones it explicitly uses. */
 
-    ADC0_TRIG = 1u << 2;     /* MCPWM TMR2 trigger, single segment (stock TRIG=4) */
+    ADC0_TRIG = 1u << 2;     /* MCPWM TMR2 trigger, single segment */
 }
 
 int adc_scan(int16_t out[ADC_NUM_SLOTS])

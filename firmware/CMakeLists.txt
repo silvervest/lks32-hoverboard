@@ -15,6 +15,7 @@ add_executable(lks32_wheel.elf
   src/startup.c
   src/board.c
   src/adc.c
+  src/angle.c
   src/motor.c
   src/main.c
   ${SDK}/lks32mc08x_periph_driver/Source/lks32mc08x_gpio.c

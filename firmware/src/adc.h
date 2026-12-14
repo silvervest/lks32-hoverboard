@@ -1,11 +1,10 @@
 /* ADC scan of all board analog inputs, triggered by MCPWM TMR2 once per PWM period
- * at counter -2976 (just after the valley, all low sides on), as the stock firmware
- * does (FINDINGS 2.1/5). The phase-current amps (low-side FET drop) are only valid
- * there, so they come first in the sequence. Left-aligned 16-bit results
- * (>>4 = 12-bit signed counts), gain 1/3 with GAIN_REF=1 -> +-3.6 V full scale,
- * 1.758 mV/count, no factory trims loaded.
- * Note: IBUS sampled at the valley is ~0 (no high side conducts there); it's kept
- * for offset/diagnostics only. Real bus-current sampling comes in F5. */
+ * at counter -2976 (just after the valley, all low sides on). The phase-current amps
+ * (low-side FET drop) are only valid there, so they come first in the sequence.
+ * Left-aligned 16-bit results (>>4 = 12-bit signed counts), gain 1/3 with
+ * GAIN_REF=1 -> +-3.6 V full scale, 1.758 mV/count, no factory trims loaded.
+ * IBUS has an RC filter in front of the amp, so it reads roughly the average bus
+ * current whenever it is sampled. */
 #ifndef ADC_H
 #define ADC_H
 
@@ -20,8 +19,8 @@ enum adc_slot {
     ADC_CHARGER,    /* CH9   P0.5  charger detect              */
     ADC_TEMP,       /* CH18  internal temperature sensor       */
     ADC_VSS,        /* CH19  internal ground reference         */
-    ADC_SPARE_P03,  /* CH7   P0.3  (unused by stock)           */
-    ADC_SPARE_P29,  /* CH12  P2.9  (unused by stock)           */
+    ADC_SPARE_P03,  /* CH7   P0.3  (unused)                    */
+    ADC_SPARE_P29,  /* CH12  P2.9  (unused)                    */
     ADC_NUM_SLOTS
 };
 

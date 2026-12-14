@@ -1,27 +1,25 @@
-/* Motor drive, phase F2: port of the stock low-speed drive. See motor.h. */
+/* Motor drive, phase F3. See motor.h. */
 #include "motor.h"
 
 #include "adc.h"
+#include "angle.h"
 #include "board.h"
 #include "lks32mc08x.h"
 #include "lks32mc08x_gpio.h"
 
-/* ---- PWM timing (stock, FINDINGS 2.1) ---- */
+/* ---- PWM timing ---- */
 #define PWM_TH        3072   /* centre-aligned, counter -TH..+TH -> 15.625 kHz at 96 MHz */
 #define PWM_HALF      1536   /* t for 50 % duty */
-#define PWM_T_MAX     2736   /* stock "sample valid" limit (low sides on at the ADC trigger) */
-#define ADC_TRIG_CNT  0xF460u /* TMR2 = -2976: 1 us after the valley (stock) */
-#define DEADTIME      115    /* 1.2 us (stock) */
+#define PWM_T_MAX     2736   /* above this the low sides aren't on long enough around the ADC trigger */
+#define ADC_TRIG_CNT  0xF460u /* TMR2 = -2976: 1 us after the valley */
+#define DEADTIME      115    /* 1.2 us */
 
 #define MCPWM_MOE     (1u << 6)
 #define MCPWM_IF_T1   (1u << 1)
 
-/* ---- stock tables (FINDINGS 3) ---- */
-/* hall code (P2.6 P2.5 P2.4) -> sector 1..6, 0 = invalid (RAM table at 0x2000006e) */
-static const uint8_t hall_to_sector[8] = {0, 2, 6, 1, 4, 3, 5, 0};
-/* sector centre angles, column 0 of the flash tables at 0x63EC / 0x6434 (identical) */
-static const uint16_t sector_centre[7] = {0, 0x1555, 0x3FFF, 0x6AAA, 0x9555, 0xBFFF, 0xEAAA};
-#define LOWSPEED_OFFSET 0x149E  /* +29 deg, stock low-speed/startup path */
+/* current-sample limits */
+#define RAW_I_MAX     2000   /* raw Ia/Ib must be below this (not saturated) for the Id loop */
+#define VMAG2_MAX     0xFF801 /* 1023^2: |(Vd, Vq)| limit */
 
 volatile struct motor_cmd g_mcmd;
 volatile struct motor_status g_mstat;
@@ -70,9 +68,15 @@ enum arm_state { ARM_OFF = 0, ARM_OFFSET, ARM_RUN };
 static volatile uint8_t s_arm;
 static volatile int32_t s_vq;          /* applied Vq (ramped), -1023..1023 scale */
 static volatile uint8_t s_hall_fault_req;
-static uint32_t s_prev_hall;
-static uint32_t s_hall_bad_isr;
+static volatile uint8_t s_no_id_loop;  /* MOTOR_FLAG_NO_ID_LOOP */
 static uint32_t s_ms;
+
+/* Id loop state */
+static int16_t s_id;
+static int16_t s_id_int;      /* integrator */
+static int16_t s_vd;
+static int32_t s_sin, s_cos;  /* of the angle used for the last PWM update */
+static uint8_t s_sample_valid;/* low sides of A and B on at the next sample */
 
 /* ---- PWM hardware ---- */
 
@@ -95,10 +99,10 @@ static void pwm_init(void)
     MCPWM_TMR1 = 0;
     MCPWM_TMR2 = ADC_TRIG_CNT;              /* ADC trigger (adc.c) */
     MCPWM_TMR3 = 0;
-    MCPWM_IO01 = 0x4040;                    /* CH0/CH1: P/N swapped, complementary (stock) */
+    MCPWM_IO01 = 0x4040;                    /* CH0/CH1: P/N swapped, complementary */
     MCPWM_IO23 = 0x0040;                    /* CH2 the same; CH3 unused */
     MCPWM_FAIL = 0;                         /* no fail inputs yet (F5), MOE=0, defaults low */
-    MCPWM_SDCFG = 0x10;                     /* shadows load at T0 (stock) */
+    MCPWM_SDCFG = 0x10;                     /* shadows load at T0 */
     MCPWM_DTH00 = DEADTIME;
     MCPWM_DTH01 = DEADTIME;
     MCPWM_DTH10 = DEADTIME;
@@ -109,10 +113,10 @@ static void pwm_init(void)
     MCPWM_EIE = 0;
     MCPWM_EIF = 0xFFFF;
     MCPWM_IF = 0xFFFF;
-    MCPWM_IE = MCPWM_IF_T1;                 /* T1 (counter == 0), once per period (stock) */
+    MCPWM_IE = MCPWM_IF_T1;                 /* T1 (counter == 0), once per period */
     MCPWM_UPDATE = 0xFFFF;
     MCPWM_UPDATE = 0;
-    MCPWM_TCLK = 0x500C;                    /* stock */
+    MCPWM_TCLK = 0x500C;                    /* run */
     MCPWM_PRT = 0xCAFE;
 
     NVIC_SetPriority(MCPWM_IRQn, 0);
@@ -146,12 +150,12 @@ void motor_init(void)
     outputs_disable();
     pwm_init();
     g_mstat.hall = board_hall();
-    s_prev_hall = g_mstat.hall;
+    angle_init(g_mstat.hall);
 }
 
 /* SVPWM from (Valpha, Vbeta) in Vq units (1023 = full linear modulation).
  * Centre-aligned SVPWM == sine + min/max (zero-sequence) injection; scaled so that
- * a 1023-magnitude vector just reaches t = 0 / 3072 like the stock routine. */
+ * a 1023-magnitude vector just reaches t = 0 / 3072. */
 static void svpwm(int32_t valpha, int32_t vbeta)
 {
     /* inverse Clarke (A on the alpha axis): vb,c = (-Va +- sqrt(3) Vb) / 2;
@@ -172,6 +176,65 @@ static void svpwm(int32_t valpha, int32_t vbeta)
         t[i] = x;
     }
     pwm_write_t(t[0], t[1], t[2]);
+    /* the next current sample is usable only if A and B are below the limit */
+    s_sample_valid = (t[0] < PWM_T_MAX) && (t[1] < PWM_T_MAX);
+}
+
+/* ---- Id loop ---- */
+
+static uint32_t isqrt(uint32_t x) /* floor(sqrt(x)) */
+{
+    uint32_t r = 0, bit = 1u << 30;
+    while (bit > x) bit >>= 2;
+    while (bit) {
+        if (x >= r + bit) {
+            x -= r + bit;
+            r = (r >> 1) + bit;
+        } else {
+            r >>= 1;
+        }
+        bit >>= 2;
+    }
+    return r;
+}
+
+static void id_pi_reset(void)
+{
+    s_id_int = 0;
+    s_id = 0;
+    s_vd = 0;
+}
+
+/* Clarke, Park (d axis only) and a PI driving Id to 0: proportional e/4 plus an
+ * integrator stepping +-1 per period, output /8 as Vd. ia, ib are offset - raw.
+ * Returns vq limited so |(Vd, Vq)| <= 1023. */
+static int32_t id_pi(int32_t ia, int32_t ib, int32_t vq)
+{
+    int16_t i_alpha = (int16_t)ia;
+    int16_t i_beta = (int16_t)((0x49E7 * (ib * 2 + ia)) >> 15);
+    s_id = (int16_t)((s_cos * i_alpha + s_sin * i_beta) >> 15);
+
+    int16_t e = (int16_t)-s_id;
+    int16_t p = (int16_t)(e >> 2);
+    s_id_int = (int16_t)(s_id_int + (e > 0 ? 1 : (e < 0 ? -1 : 0)));
+    int16_t u = (int16_t)(p + s_id_int);
+    if (u < -0x4000) {
+        u = -0x4000;
+        s_id_int = -0x4000;
+    } else if (u > 0x4000) {
+        u = 0x4000;
+        s_id_int = 0x4000;
+    }
+    s_vd = (int16_t)(u >> 3);
+
+    int32_t r = VMAG2_MAX - (int32_t)s_vd * s_vd;
+    r = (r < 1) ? 0 : (int32_t)isqrt((uint32_t)r);
+    if (r < vq) {
+        vq = r;
+    } else if (vq < -r) {
+        vq = -r;
+    }
+    return vq;
 }
 
 /* ---- 15.625 kHz ISR ---- */
@@ -181,42 +244,56 @@ void MCPWM_IRQHandler(void)
     MCPWM_IF = MCPWM_IF_T1;
     g_mstat.isr_count++;
 
+    /* this period's phase-current sample (taken 1 us after the valley, long done) */
+    volatile uint32_t *dat = (volatile uint32_t *)ADC0_BASE;
+    int32_t raw_a = (int16_t)(dat[ADC_IA] & 0xFFFFu) >> 4;
+    int32_t raw_b = (int16_t)(dat[ADC_IB] & 0xFFFFu) >> 4;
+
+    /* hall + angle every period, running or not */
     uint32_t h = board_hall();
-    if (h != s_prev_hall) {
+    uint32_t theta = angle_update(h);
+    if (g_ang.edge) {
         if (s_arm == ARM_RUN) {
             uint32_t i = g_mstat.log_idx;
-            g_mstat.log[i % MOTOR_LOG_LEN] = ((s_ms & 0xFFFFu) << 16) | (s_prev_hall << 8) | h;
+            g_mstat.log[i % MOTOR_LOG_LEN] =
+                ((s_ms & 0xFFFFu) << 16) | ((uint32_t)g_ang.hall_prev << 8) | h;
             g_mstat.log_idx = i + 1;
             g_mstat.hall_edges++;
         }
-        s_prev_hall = h;
-        g_mstat.hall = h;
     }
+    g_mstat.hall = h;
+    g_mstat.angle = theta;
 
     if (s_arm == ARM_OFF) {
         return;
     }
     if (s_arm == ARM_OFFSET) {
-        pwm_write_t(0, 0, 0); /* stock offset measurement: TH=0, low sides on */
+        pwm_write_t(0, 0, 0); /* offset measurement: TH=0, low sides on */
+        s_sample_valid = 1;
+        id_pi_reset();
+        return;
+    }
+    if (g_ang.hall_bad) {
+        s_hall_fault_req = 1; /* code 0/7 for 20 periods while running */
+        board_outputs_off();
         return;
     }
 
-    uint32_t sector = hall_to_sector[h & 7u];
-    if (sector == 0) {
-        if (++s_hall_bad_isr > 20) { /* stock: 20 ISRs of code 0/7 -> hall fault */
-            s_hall_fault_req = 1;
-        }
-        return; /* keep the previous duties */
-    }
-    s_hall_bad_isr = 0;
-
-    uint32_t theta = (sector_centre[sector] + LOWSPEED_OFFSET) & 0xFFFFu;
-    g_mstat.angle = theta;
-
-    /* stock inverse Park with Vd = 0: Valpha = -Vq sin, Vbeta = Vq cos */
     int32_t vq = s_vq;
-    int32_t valpha = -((vq * sin_q15(theta)) >> 15);
-    int32_t vbeta = (vq * cos_q15(theta)) >> 15;
+    if (!g_ang.low && !s_no_id_loop) {
+        if (raw_a < RAW_I_MAX && raw_b < RAW_I_MAX && s_sample_valid) {
+            vq = id_pi(g_mstat.ia_offset - raw_a, g_mstat.ib_offset - raw_b, vq);
+        }
+    } else {
+        id_pi_reset();
+    }
+
+    /* inverse Park, + Vq = forward */
+    s_sin = sin_q15(theta);
+    s_cos = cos_q15(theta);
+    int32_t vd = s_vd;
+    int32_t valpha = (vd * s_cos - vq * s_sin) >> 15;
+    int32_t vbeta = (vd * s_sin + vq * s_cos) >> 15;
     svpwm(valpha, vbeta);
 }
 
@@ -228,6 +305,57 @@ static uint32_t s_offset_ms;
 static int32_t s_acc_a, s_acc_b, s_acc_bus;
 static uint32_t s_oc_count;
 static uint32_t s_edges_window_start, s_edges_at_window;
+
+/* speed loop (ours) */
+static uint32_t s_mode;
+static int32_t s_rpm_target, s_kp_x10, s_ki, s_ff;
+static int32_t s_spd_int; /* integrator, milli-Vq */
+
+/* Wheel speed in 0.1 rpm from the electrical period; once the time since the
+ * last edge exceeds the average edge interval, use that instead so the reading
+ * decays when the wheel slows or stops. */
+static int32_t speed_x10(void)
+{
+    uint32_t cnt = g_ang.cnt, per = g_ang.per;
+    if (cnt >= ANG_CNT_STOP) {
+        return 0;
+    }
+    if (cnt * 6u > per) {
+        per = cnt * 6u;
+    }
+    if (per == 0) {
+        return 0;
+    }
+    int32_t r = MOTOR_RPM_X10_FROM_PER(per);
+    return g_ang.dir ? r : -r;
+}
+
+static int32_t speed_pi(int32_t target, int32_t meas)
+{
+    if (target == 0 && meas == 0) {
+        s_spd_int = 0;
+        return 0;
+    }
+    int32_t err = target - meas;                       /* 0.1 rpm */
+    int32_t ff = target > 0 ? s_ff : (target < 0 ? -s_ff : 0);
+    int32_t p = (s_kp_x10 * err) / 100;                /* Vq */
+    int32_t i = s_spd_int + (s_ki * err) / 10;         /* milli-Vq per ms */
+    const int32_t imax = MOTOR_VQ_MAX * 1000;
+    if (i > imax) i = imax;
+    if (i < -imax) i = -imax;
+
+    int32_t out = ff + p + i / 1000;
+    if (out > MOTOR_VQ_MAX) {
+        out = MOTOR_VQ_MAX;
+        if (err < 0) s_spd_int = i;  /* integrate only towards unsaturating */
+    } else if (out < -MOTOR_VQ_MAX) {
+        out = -MOTOR_VQ_MAX;
+        if (err > 0) s_spd_int = i;
+    } else {
+        s_spd_int = i;
+    }
+    return out;
+}
 
 static void fault(uint32_t f)
 {
@@ -243,12 +371,18 @@ static void apply_cmd(void)
         g_mcmd.clear_faults = 0;
         g_mstat.faults = 0;
     }
-    if (g_mcmd.magic != MOTOR_CMD_MAGIC || g_mcmd.mode > MOTOR_DRIVE ||
-        g_mcmd.vq > MOTOR_VQ_MAX || g_mcmd.vq < -MOTOR_VQ_MAX) {
+    uint32_t mode = g_mcmd.mode;
+    int32_t vq = g_mcmd.vq, rpm = g_mcmd.rpm_x10;
+    int32_t kp = g_mcmd.kp_x10, ki = g_mcmd.ki, ff = g_mcmd.ff_vq;
+    if (g_mcmd.magic != MOTOR_CMD_MAGIC || mode > MOTOR_SPEED ||
+        vq > MOTOR_VQ_MAX || vq < -MOTOR_VQ_MAX ||
+        rpm > MOTOR_RPM_X10_MAX || rpm < -MOTOR_RPM_X10_MAX ||
+        kp < 0 || kp > MOTOR_GAIN_MAX || ki < 0 || ki > MOTOR_GAIN_MAX ||
+        ff < 0 || ff > MOTOR_VQ_MAX) {
         fault(MF_BAD_CMD);
         return;
     }
-    if (g_mcmd.mode == MOTOR_IDLE) {
+    if (mode == MOTOR_IDLE) {
         outputs_disable();
         return;
     }
@@ -256,21 +390,37 @@ static void apply_cmd(void)
         return; /* latched: stay off until cleared */
     }
 
-    s_vq_target = g_mcmd.vq;
+    s_no_id_loop = (g_mcmd.flags & MOTOR_FLAG_NO_ID_LOOP) ? 1 : 0;
+    s_rpm_target = rpm;
+    s_kp_x10 = kp;
+    s_ki = ki;
+    s_ff = ff;
+    if (mode == MOTOR_SPEED && s_mode != MOTOR_SPEED) {
+        /* bumpless: start the integrator at the Vq already applied */
+        int32_t ffs = rpm > 0 ? ff : (rpm < 0 ? -ff : 0);
+        s_spd_int = (g_mstat.vq_applied - ffs) * 1000;
+    }
+    s_mode = mode;
+    if (mode == MOTOR_DRIVE) {
+        s_vq_target = vq;
+    }
+
     if (s_arm == ARM_OFF) {
-        s_hall_bad_isr = 0;
         s_hall_fault_req = 0;
         s_vq = 0;
+        s_vq_target = (mode == MOTOR_DRIVE) ? vq : 0;
+        s_spd_int = 0;
         g_mstat.vq_applied = 0;
         g_mstat.ibus_peak = 0;
         g_mstat.hall_edges = 0;
+        g_mstat.edges_last_s = 0;
         s_offset_ms = 0;
         s_acc_a = s_acc_b = s_acc_bus = 0;
         s_oc_count = 0;
         s_arm = ARM_OFFSET;
         outputs_enable();
     }
-    g_mstat.mode = MOTOR_DRIVE;
+    g_mstat.mode = mode;
 }
 
 void motor_tick_1ms(const int16_t *adc)
@@ -285,7 +435,23 @@ void motor_tick_1ms(const int16_t *adc)
         s_last_ka_ms = s_ms;
         apply_cmd();
     }
+
+    /* estimator diagnostics, also while idle (e.g. wheel turned by hand) */
+    int32_t rpm = speed_x10();
+    g_mstat.rpm_x10 = rpm;
+    g_mstat.odom = g_ang.odom;
+    g_mstat.bad_steps = g_ang.bad_steps;
+    g_mstat.per = g_ang.per;
+    g_mstat.step = g_ang.step;
+    g_mstat.low = g_ang.low;
+    g_mstat.dir = g_ang.dir;
+    g_mstat.nsame = g_ang.nsame;
+    g_mstat.full = g_ang.full;
+    g_mstat.vd = s_vd;
+    g_mstat.id = s_id;
+
     if (s_arm == ARM_OFF) {
+        s_mode = MOTOR_IDLE;
         return;
     }
     if (s_ms - s_last_ka_ms > MOTOR_KEEPALIVE_MS) {
@@ -306,7 +472,7 @@ void motor_tick_1ms(const int16_t *adc)
     }
 
     if (s_arm == ARM_OFFSET) {
-        /* stock: TH=0, wait a few periods, average 16 samples; we settle 20 ms, average 32 */
+        /* TH=0 (low sides on): settle 20 ms, then average 32 samples */
         s_offset_ms++;
         if (s_offset_ms > 20) {
             s_acc_a += adc[ADC_IA];
@@ -324,8 +490,8 @@ void motor_tick_1ms(const int16_t *adc)
         return;
     }
 
-    /* currents: phase amps logged only (stock doesn't use them at low speed);
-     * bus current (RC-filtered, so ~average) is the protection, as in stock. */
+    /* currents: phase amps logged here (the Id loop reads them in the ISR);
+     * bus current (RC-filtered, so ~average) is the protection. */
     g_mstat.ia = (int16_t)(adc[ADC_IA] - g_mstat.ia_offset);
     g_mstat.ib = (int16_t)(adc[ADC_IB] - g_mstat.ib_offset);
     int16_t ibus = (int16_t)(adc[ADC_IBUS] - g_mstat.ibus_offset);
@@ -356,6 +522,11 @@ void motor_tick_1ms(const int16_t *adc)
             return;
         }
     }
+
+    if (s_mode == MOTOR_SPEED) {
+        s_vq_target = speed_pi(s_rpm_target, rpm);
+    }
+    g_mstat.vq_cmd = s_vq_target;
 
     /* Vq ramp */
     int32_t v = g_mstat.vq_applied;

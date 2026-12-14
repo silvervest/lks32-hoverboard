@@ -1,5 +1,4 @@
-/* Razor Hovertrax Brights wheel board (LKS32MC088C6T8) pin map.
- * Source: re/FINDINGS.md section 0.1 (stock firmware RE). */
+/* Razor Hovertrax Brights wheel board (LKS32MC088C6T8) pin map. */
 #ifndef BOARD_H
 #define BOARD_H
 
@@ -14,7 +13,7 @@
 
 /* MCPWM outputs on P1.4..P1.9 (AF3) into 3x CSC4161 half-bridge drivers.
  * Inputs are active-high with internal pull-downs, and HIN=LIN=1 gives both off.
- * Verified by continuity (FINDINGS 2.4a):
+ * Verified by continuity:
  *   P1.4 CH0P -> A LIN (low)    P1.5 CH0N -> A HIN (high)
  *   P1.6 CH1P -> B LIN (low)    P1.7 CH1N -> B HIN (high)
  *   P1.8 CH2P -> C LIN (low)    P1.9 CH2N -> C HIN (high)
@@ -22,7 +21,7 @@
 #define PWM_PORT GPIO1
 #define PWM_PINS (GPIO_Pin_4 | GPIO_Pin_5 | GPIO_Pin_6 | GPIO_Pin_7 | GPIO_Pin_8 | GPIO_Pin_9)
 
-/* Battery sense (P0.13, ADC CH17), calibrated on board 1 (FINDINGS 5):
+/* Battery sense (P0.13, ADC CH17), calibrated on board 1 at 20/24/28 V:
  * volts = (counts - 2.17) / 27.13. In millivolts with integer math: */
 #define VBAT_MV_FROM_COUNTS(c) ((((int32_t)(c) * 100 - 217) * 1000) / 2713)
 

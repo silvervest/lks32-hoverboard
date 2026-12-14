@@ -54,7 +54,7 @@ static void pins_out(GPIO_TypeDef *port, uint32_t pins)
 }
 
 /* A core/system reset on this part does NOT reset peripheral or GPIO registers
- * (observed: after SYSRESETREQ the stock firmware's MCPWM config, AF3 on the PWM
+ * (observed: after SYSRESETREQ the previous program's MCPWM config, AF3 on the PWM
  * pins and stray GPIO outputs were all still live). So put every peripheral and
  * every pin into a known state explicitly, keeping the power latch (P3.2) high
  * throughout so the master board doesn't drop its own supply.
@@ -91,8 +91,8 @@ static void peripherals_reset(void)
 static void clocks_init(void)
 {
     SYS_WR_PROTECT = 0x7A83;
-    /* Same analog power-up as the stock firmware: PLL, ADC, OPA0/1/3, CMP0, DAC,
-     * temperature sensor. (CMP1 for the hardware over-current trip comes later, F5.) */
+    /* Analog power-up: PLL, ADC, OPA0/1/3, CMP0, DAC, temperature sensor.
+     * (CMP1 for the hardware over-current trip comes later, F5.) */
     SYS_AFE_REG5 = 0xB06F;
     delay_cycles(1000); /* PLL settle; datasheet says 6 us, we're on the 4 MHz RC */
     SYS_CLK_CFG = 0x1FF; /* PLL, full-speed divider -> 96 MHz */
@@ -147,7 +147,7 @@ void board_init(void)
 
     clocks_init();
 
-    /* PWM pins: plain GPIO outputs, driven low (the stock firmware's idle state). */
+    /* PWM pins: plain GPIO outputs, driven low (both FETs of every phase off). */
     GPIO1_PDO &= ~(uint32_t)PWM_PINS;
     pins_out(PWM_PORT, PWM_PINS);
 

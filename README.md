@@ -4,7 +4,7 @@ Reverse engineering and open replacement firmware for the **Linko LKS32MC088**-b
 
 The goal is to reuse cheap salvaged hoverboard boards as **general-purpose hub-motor controllers**: closed-loop speed control, odometry, and a simple serial command interface. This repository holds everything found about the board and the stock firmware, the tools to dump, flash and debug it over SWD, and our firmware.
 
-> **Status (Dec 2026):** board and stock firmware fully mapped. SWD flashing works. Our firmware drives the hub motor **smoothly in both directions** (port of the stock low-speed drive, ~5–40 rpm). **Phase F2 of 6.** Next: closed-loop speed control and odometry.
+> **Status (Dec 2026):** board and stock firmware fully mapped. SWD flashing works. Our firmware runs the hub motor under **closed-loop speed control** (±1 rpm at 60–120 rpm, both directions), with an interpolated rotor angle, a d-axis current loop and signed odometry (90 counts per wheel turn). **Phase F3 of 6.** Next: the host interface (a VESC-protocol subset over UART).
 >
 > Developed for [mowtonomous](https://github.com/silvervest/mowtonomous), a DIY autonomous lawn mower, but nothing here is mower-specific.
 
@@ -113,8 +113,8 @@ The full pin map, with evidence and confidence tags for every claim, is in [`re/
 | F0 | Toolchain, SWD flasher | ✔ Acceptance-tested: data-sector erase/program, full stock restore (32 KB in ~9 s) |
 | F1 | Bring-up: clocks, power latch, peripheral reset, UART console, ADC, halls, live diagnostics over SWD | ✔ Battery, button and hall calibrations done |
 | **F2** | **First spin:** stock low-speed drive (sector centre + 29°, Vd = 0, Vq → inverse Park → SVPWM), PWM-synchronised ADC, faults for bus current, under/over-voltage, hall, overspeed and keepalive | ✔ **Smooth in both directions** |
-| F3 | Stock high-speed interpolated angle path, speed PI loop, signed odometry | Next |
-| F4 | Host interface: a VESC-protocol subset over UART, so existing VESC drivers (e.g. OpenMower's `xesc_mini`) can use it | |
+| **F3** | **Closed loop:** stock interpolated angle estimator (low-speed sector mode below ~28 rpm, interpolated above), stock d-axis current PI (Id → 0, Vq limited to the voltage circle), speed PI with feed-forward and anti-windup, signed odometry | ✔ **Holds speed within ±1 rpm** (no load) |
+| F4 | Host interface: a VESC-protocol subset over UART, so existing VESC drivers (e.g. OpenMower's `xesc_mini`) can use it | Next |
 | F5 | Protections: CMP1 hardware over-current trip (fixing the stock bug), proper bus-current sampling, over-temperature, watchdog | |
 | F6 | Two-board operation and integration | |
 
@@ -131,6 +131,17 @@ The full pin map, with evidence and confidence tags for every claim, is in [`re/
 - **+Vq = forward hall sequence = clockwise viewed facing the wheel.**
 - About 53 Vq of the command is lost to dead time and friction before the wheel turns. Above that, speed is ≈ 0.83 rpm per Vq.
 
+**F3 results.** Board 1, same bench setup (wheel spinning freely, no load):
+
+| Test | Result |
+|---|---|
+| Hand spin, outputs off | Odometry +/− for clockwise/anticlockwise, ~90 counts per turn. Speed reads correctly from 4 rpm to ±340 rpm flicks and returns to 0 when stopped. Low-speed mode switches off at ~28–30 rpm and back on as the wheel slows. No bad hall readings. |
+| Fixed Vq 120 | 53.7 rpm; the speed estimate matches the hall edge count |
+| Vq ramp 60 → 200 → 60 | Peak ~115 rpm. Same with and without the Id loop; with it on, Id stays at 0 ± 3 counts |
+| Speed steps 20 / 60 / 120 / 60 / 0 / −60 / 0 rpm (kp 2, ki 20, ff 50) | 60 and 120 rpm settle in ~0.6 s and hold within ±1 rpm; −60 overshoots to −72 first. 20 rpm wanders 19–23 (just below the low-speed switch-over). Stopping brakes to 0 in ~0.5 s with a small roll-back (~8 counts). |
+
+Speed gains are untuned: they need re-tuning with the wheel under the mower's weight (F6).
+
 ---
 
 ## Tools
@@ -141,7 +152,7 @@ All tools use pyOCD with a generic Cortex-M target and **attach without halting*
 |---|---|
 | [`tools/lksflash.py`](tools/lksflash.py) | **SWD flasher** for the LKS32. Commands: `info`, `read`, `erase`, `write`, `verify`, `reset`. Safety rails: <ul><li>forces the PWM master-enable off before halting</li><li>refuses the `0x7C00–0x7FFF` data sectors unless `--allow-data-sectors`</li><li>never selects the NVR</li><li>verifies every erase and write</li><li>`--wait N` retries until the board is powered</li><li>`--file-offset/--length` writes part of a file</li></ul> |
 | [`tools/lksdiag.py`](tools/lksdiag.py) | Decodes `g_diag`: every ADC channel (raw, 64-sample average, mV), hall state, signed position, edge, invalid and skip counters. `--watch N` for a live view. |
-| [`tools/lksmotor.py`](tools/lksmotor.py) | Motor control: `status`, `clear`, `drive --vq N --time S`, `ramp --start A --peak B --time S`. Sends a keepalive every 50 ms; **always sends IDLE** on exit, Ctrl-C or error. |
+| [`tools/lksmotor.py`](tools/lksmotor.py) | Motor control: `status`, `watch` (read-only, outputs off: hand-spin check of angle, speed and odometry), `clear`, `drive --vq N --time S`, `ramp --start A --peak B --time S`, `speed --rpm R --time S`, `speed-steps --rpms 20,60,0`. Gains via `--kp/--ki/--ff`; `--no-id-loop` disables the current loop. Sends a keepalive every 50 ms; **always sends IDLE** on exit, Ctrl-C or error. |
 
 ---
 

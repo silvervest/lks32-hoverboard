@@ -1,5 +1,5 @@
-/* lks32-wheel firmware, phase F2: bring-up, diagnostics and the ported stock
- * low-speed drive.
+/* lks32-wheel firmware, phase F3: bring-up, diagnostics, the motor drive with
+ * interpolated hall angle and Id loop, speed control and odometry.
  *
  * - Holds the power latch, blinks LED group 1 at 2 Hz.
  * - Every 1 ms: copies the latest PWM-synchronised ADC scan, samples the halls and
@@ -44,7 +44,7 @@ struct diag {
 
 volatile struct diag g_diag;
 
-/* Stock firmware's hall code -> sector table (FINDINGS 3.2); 0 = invalid. */
+/* Hall code -> sector 1..6; 0 = invalid. */
 static const uint8_t hall_sector[8] = {0, 2, 6, 1, 4, 3, 5, 0};
 
 static int32_t avg_acc[ADC_NUM_SLOTS];
@@ -110,7 +110,7 @@ int main(void)
     g_diag.hall_state = board_hall();
     g_diag.magic = DIAG_MAGIC;
 
-    uart_puts("\nlks32-wheel F2 " FW_VERSION "\n");
+    uart_puts("\nlks32-wheel F3 " FW_VERSION "\n");
 
     uint32_t last_ms = board_millis();
     uint32_t next_blink = 0;

@@ -274,6 +274,11 @@ Runs at 15.625 kHz (T1). It does the following:
   - **Stock limits in amps:** bus limit offset + 482 counts ≈ **14 A**; derated floor offset + 100 ≈ **2.9 A**. The idle threshold of 66 counts ≈ 1.9 A.
   - **Confirm the scale on the bench in F2** (bench supply current vs CH0 counts).
 - **Pin 15 (P0.13, battery sense):** a small capacitor to ground, plus a trace to a resistor divider in the regulator/charger section [C]. The resistors are tiny, unmarked and don't measure reliably in-circuit. **Calibrate the scale against a multimeter at two supply voltages in F1.**
+  - **Board 2 (slave) is different (traced 2026-12-14) [C]:** there is **no battery divider**. Pin 15 → 10 kΩ → a few capacitors → **pin 2** of a 3-pin **SOT-523** marked `662K` or `682K` (part not identified).
+    - SOT-523 pin 1 → GND. Pin 3 → the 5 V output (pin 1) of a **78S05 linear regulator in SOT-89** (marked `78S05M`). The 78S05's input (pin 3) comes from the `12` pin of the master/slave link header. So the slave has its own 5 V rail, made from the master's 12-ish V feed.
+    - Pinout GND / out / VDD is the standard 3-pin **voltage supervisor** pinout (809/810 family) [I]. The slave firmware faults when P0.13 reads high, which fits an **active-high "supply low" output (810-style) watching the slave's 5 V rail** [I]. In practice: the slave stops driving if its 12 V feed from the master sags. Not confirmed; see the meter check in §12.
+    - **The slave cannot measure battery voltage.**
+  - **Board 2 pin 5 (P3.2) is not connected** [C, traced 2026-12-14]. The slave has no self-latch; it is on whenever the master feeds the link's `12` pin.
 - **Pin 41 (P2.1, OC comparator):** a small capacitor to ground [C]. The source (presumably an RC from the bus shunt) isn't traced yet.
 
 ### 2.5 Over-current comparator [C], with a probable firmware bug [I]
@@ -670,8 +675,8 @@ The builds share a codebase; the init routines for MCPWM, UART, ADC, clock, CMP 
 
 | Topic | Board 1 (master) | Board 2 (slave) |
 |---|---|---|
-| Power | P3.2 latch logic, power button on P0.0, all shutdown paths | No latch handling (P3.2 never driven). Powered from the link. |
-| Button / charger / battery | P0.0, P0.5, P0.13 analog; battery-level state machine (`FUN_00005e80`) | Not configured. P0.13 is a **digital input with pull-up**; high for >3 ticks → fault `0x200000aa`, PWM off (`FUN_00005ffc`). Meaning unknown. |
+| Power | P3.2 latch logic, power button on P0.0, all shutdown paths | No latch handling (P3.2 never driven; pin 5 not connected on the board). Powered from the link's `12` pin through its own 78S05 5 V regulator. |
+| Button / charger / battery | P0.0, P0.5, P0.13 analog; battery-level state machine (`FUN_00005e80`) | Not configured. P0.13 is a **digital input with pull-up**; high for >3 ticks → fault `0x200000aa`, PWM off (`FUN_00005ffc`). On the board it goes through 10 kΩ to a SOT-523 (`662K`/`682K`) powered from the slave's own 78S05 5 V rail, not to a battery divider (§2.4a). Probably a supply supervisor [I]. |
 | Buzzer | P0.14 output held low | **UTIMER0 2 kHz PWM on P0.14** (TIM0_CH1) |
 | Status LEDs | Group 1 only | Group 1 + P2.11/P2.12/P3.9 indicator (`FUN_00002190`); P3.9 driven high after init |
 | Calibration mode | Entered by long button hold | Commanded by the master (b9 bit 1 for 5 frames) |
@@ -713,7 +718,7 @@ Both boards run their own IMU, AHRS, balance and FOC-lite loops for their own wh
 3. **Which phases carry the current shunts.** Trace OPA1 (pins 23/24) and OPA3 (pins 39/40) to their shunts. Measure the shunt resistance and the series resistors into the OPA pins, so gain = 200k/(10.2k+R0). Also trace OPA0 (pins 20/21) and confirm it is the DC-bus shunt.
 4. **Battery divider.**
    - Measure P0.13 (pin 15) voltage against battery voltage on board 1, or measure the divider resistors. Target: confirm the ~1:22 estimate and the 17.9 V UV cut-off.
-   - On board 2, measure what drives P0.13 in normal operation.
+   - On board 2, measure what drives P0.13 in normal operation. Traced 2026-12-14: a SOT-523 (`662K`/`682K`) on the slave's 5 V rail (§2.4a). Still to do: with the pair powered and running, meter MCU pin 15 to GND. ~0 V supports the supply-supervisor reading. Then, on a bench supply, lower the voltage slowly and note whether pin 15 goes high before the slave resets.
 5. **Over-current comparator.**
    - Trace P2.1 (pin 41): RC from a shunt? Is P2.2 (pin 42) also connected?
    - With the board running, read `SYS_AFE_REG5` (0x40000034) over SWD, read-only. Bit 7 = 0 confirms CMP1 is powered down.
