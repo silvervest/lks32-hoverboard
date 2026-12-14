@@ -519,7 +519,21 @@ The cable must cross TX/RX between boards.
 - Burst read 14 bytes from `0x3B`: AX, AY, AZ, TEMP, GX, GY, GZ, big-endian.
 - Subtract the calibration offsets.
 
-**Identification [I]:** the register map is MPU-6500-compatible, but WHO_AM_I = 0x2E matches no InvenSense part I know (MPU-6050=0x68, 6500=0x70, ICM-20602=0x12). It is probably a Chinese clone. Read the marking on the chip.
+**Identification [I]:** the register map is MPU-6500-compatible, but WHO_AM_I = 0x2E matches no InvenSense part I know (MPU-6050=0x68, 6500=0x70, ICM-20602=0x12). It is probably a Chinese clone.
+
+![IMU](../images/imu.jpg)
+
+The chip is a 16-pin 3×3 mm LGA. Markings [C]:
+- **Master** (photo): `16AG` / `3010UT` / `1745`. The last line is probably a date code (2017 week 45).
+- **Slave**: worn, roughly `16AG` / `36FCU1` / `1818`. Same top line; the other two look like lot and date.
+
+`16AG` is presumably the part code (the first character could also be `I`). Not identified. Searches so far (2026-12-14), English and Chinese, including LCSC and Chinese distributors:
+- Nothing ties `16AG` or WHO_AM_I 0x2E to a part.
+- Genuine ICM-20602 is sold as top mark `I62` / `162` (LGA-16), so this is not a genuine ICM-20602.
+- Silan SC7I22 (a common Chinese 6-axis part) is LGA-14 2.5×3 mm marked `7I22`, so it isn't that either.
+- Most likely a Chinese MPU-compatible part or clone [I]. Every other part on the board is a Chinese part (Linko MCU, Samwin MOSFETs, CSC4161 drivers, U6119SA buck, 78S05), so a genuine TDK part would be out of place. The InvenSense-style three-line marking (part / lot / YYWW) is easily copied.
+
+**Not an LSM6DS33** (same 16-pin 3×3 package, suggested elsewhere): that part answers at 0x6A/0x6B, keeps WHO_AM_I in register 0x0F (value 0x69), and has no registers at 0x6B, 0x1B, 0x75 or MPU-style data at 0x3B, so it would fail the stock init. The chip must use the MPU-6500 register map; the real MPU-6500 is a 24-pin package, so this is most likely an MPU-compatible clone with its own ID [I]. **Best match: an ICM-20602 clone** (or ICM-20608) [I]: both are 16-pin 3×3 mm LGA with the MPU-6500-style map, AD0-selectable 0x68/0x69 and ACCEL_CONFIG2 at 0x1D. The genuine parts read WHO_AM_I 0x12 (ICM-20602) and 0xAF (ICM-20608), not 0x2E. Not verified against a datasheet pinout. Not needed for the mower: the wheel firmware doesn't use the IMU.
 
 ---
 
@@ -670,6 +684,22 @@ There is no firmware read-protect handling; `FLASH_PROTECT` is never written.
 | Board 1 (master) half | Board 2 (slave) half |
 |---|---|
 | ![Master half](../images/chassis-master-side.jpg) | ![Slave half](../images/chassis-slave-side.jpg) |
+| ![Master board front](../images/pcb-master-front.jpg) | ![Slave board front](../images/pcb-slave-front.jpg) |
+| ![Master board back](../images/pcb-master-back.jpg) | ![Slave board back](../images/pcb-slave-back.jpg) |
+
+**Telling them apart from the photos** [C unless marked]:
+
+| | Master | Slave |
+|---|---|---|
+| Silkscreen part number | `104010269` | `104010270` |
+| Heat-spreader sticker | `TRB710` | `TRB711` |
+| 12 V buck (`470` inductor, 220 µF) | Fitted | Not fitted; a 78S05 makes 5 V from the link's `12` pin (§2.4a) |
+| Buzzer | No | Yes |
+| PCB trace antenna | No | Yes |
+| Coloured power/charge/switch connectors | Yes (blue, red, black) | Only the blue one |
+| Back-side connector labels | `BT G`, `C+ G R2` (charger [I]), `S+ S-` (power switch [I]), `12 R1 T1 G` (link), `TM G C B A 4.3` (halls [I]), `12 R2 G1 B1` (light bar [I]), `P1 D1`, `P1 D2 D3 D4`, `5* MO G` | Same link, hall and light-bar labels; no `S+ S-` |
+
+`S+ S-` on the master is the place to start the latch trace (§12 item 7): it should lead to the button and the P3.2 power-hold circuit.
 
 The builds share a codebase; the init routines for MCPWM, UART, ADC, clock, CMP and I2C are byte-identical apart from addresses. Differences:
 

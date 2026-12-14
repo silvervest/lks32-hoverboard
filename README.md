@@ -35,6 +35,12 @@ Board markings: `TD20073-V1.0`, `PU20220329013`. Two near-identical boards per h
 | **Power stage.** Six SW056R68E7T MOSFETs along the top edge, the **R004** bus shunt next to the bulk capacitor, phase pads **A (blue), B (green), C (yellow)** (silkscreen `B G Y` = wire colours), the three CSC4161 gate drivers below them, the MCU on the right, and the unpopulated 4-hole **SWD header P1** (`3.3 C D G`) at the left. | **The MCU**: LKS32MC088C6T8, date code 2203x. |
 | ![Master half of the chassis](images/chassis-master-side.jpg) | ![Slave half of the chassis](images/chassis-slave-side.jpg) |
 | **Master half.** Board with the battery, charger and power-switch wiring. | **Slave half.** This board has the buzzer fitted (only the slave firmware drives it) and a PCB antenna. |
+| ![Master board, component side](images/pcb-master-front.jpg) | ![Slave board, component side](images/pcb-slave-front.jpg) |
+| **Master board.** It has the 12 V buck converter (`470` inductor, 220 µF output capacitor) and the coloured power, charge and switch connectors at the bottom right. No buzzer. Silkscreen `104010269`. | **Slave board.** Buzzer, PCB trace antenna (bottom left), no buck inductor. Silkscreen `104010270`. |
+| ![Master board, solder side](images/pcb-master-back.jpg) | ![Slave board, solder side](images/pcb-slave-back.jpg) |
+| **Master, solder side.** Aluminium heat-spreader bar over the MOSFETs (sticker `TRB710`). Connector labels include `S+ S-` (power switch), `C+ G R2` (charger), `BT G`, and the link `12 R1 T1 G`. | **Slave, solder side.** Sticker `TRB711`. Same link connector (`12 R1 T1 G`), hall connector `TM G C B A 4.3`, light bar `12 R2 G1 B1`. |
+| ![IMU close-up](images/imu.jpg) | |
+| **The IMU** (master board). 16-pin 3×3 mm LGA marked `16AG` / `3010UT` / `1745`. Not identified: it uses the MPU-6500/ICM-20602 register map at I2C 0x69 with WHO_AM_I 0x2E. It isn't a genuine ICM-20602 (marked `I62`); most likely a Chinese MPU-compatible clone, like the rest of the board's parts. | |
 
 Each half carries a 12 V sealed lead-acid block (two in series = 24 V), with an inline blade fuse and an LED light bar along the edge.
 
