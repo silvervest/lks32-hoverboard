@@ -140,6 +140,19 @@ The full pin map, with evidence and confidence tags for every claim, is in [`re/
 | Vq ramp 60 → 200 → 60 | Peak ~115 rpm. Same with and without the Id loop; with it on, Id stays at 0 ± 3 counts |
 | Speed steps 20 / 60 / 120 / 60 / 0 / −60 / 0 rpm (kp 2, ki 20, ff 50) | 60 and 120 rpm settle in ~0.6 s and hold within ±1 rpm; −60 overshoots to −72 first. 20 rpm wanders 19–23 (just below the low-speed switch-over). Stopping brakes to 0 in ~0.5 s with a small roll-back (~8 counts). |
 
+**Under load** (wheel braked by hand on the forward steps, reverse unloaded; supply limit raised to 2 A):
+
+| Step | Result |
+|---|---|
+| 20 rpm | Held 15–21 rpm; Vq rose from ~85 to 133 against the load |
+| 60 rpm | Held 57–64 rpm at Vq 168–184, 0.3–0.4 A |
+| 120 rpm | Not reached: 74–100 rpm with Vq at the 250 bench cap (`MOTOR_VQ_MAX`), 0.65–1.06 A (peak 1.09 A). Expected: the bench cap limits torque. |
+| Back to 60 rpm, load released | No wind-up after 5 s at the cap; overshot to 70.5 rpm on release, settled in ~0.5 s |
+| Stops | 0 in ~0.5 s, roll-back 1–3 counts |
+
+- The bench supply read just over 1 A during the 120 rpm step. That agrees with the firmware's bus-current reading to within about 10%, so the calculated scale (≈ 34 counts/A) holds well enough for now. A precise calibration with a steady load is left for F5.
+- The loaded run exposed a race in the ADC freshness check: a blocked main loop could take two 1 ms ticks inside one 64 µs PWM period and fault with `ADC`. The fix reuses the last good scan for up to 2 ms and faults only after 3 ms with no fresh conversion.
+
 Speed gains are untuned: they need re-tuning with the wheel under the mower's weight (F6).
 
 ---

@@ -50,14 +50,33 @@ static const uint8_t hall_sector[8] = {0, 2, 6, 1, 4, 3, 5, 0};
 static int32_t avg_acc[ADC_NUM_SLOTS];
 static uint32_t avg_n;
 
+/* The ADC converts once per PWM period (64 us). If the main loop is held up
+ * (e.g. the blocking console print) two ticks can land within one period and
+ * the second sees no new conversion. Reuse the last good scan for up to
+ * ADC_STALE_MAX ticks; only then report the ADC as stopped. */
+#define ADC_STALE_MAX 2u
+
+static int16_t last_scan[ADC_NUM_SLOTS];
+static uint32_t stale_ticks = ADC_STALE_MAX + 1u; /* no good scan yet */
+
 static void diag_sample(void)
 {
     int16_t s[ADC_NUM_SLOTS];
 
     if (adc_scan(s) != 0) {
         g_diag.scan_errors++;
-        motor_tick_1ms(0);
+        if (stale_ticks < ADC_STALE_MAX) {
+            stale_ticks++;
+            motor_tick_1ms(last_scan);
+        } else {
+            stale_ticks = ADC_STALE_MAX + 1u;
+            motor_tick_1ms(0);
+        }
     } else {
+        stale_ticks = 0;
+        for (int i = 0; i < ADC_NUM_SLOTS; i++) {
+            last_scan[i] = s[i];
+        }
         motor_tick_1ms(s);
         g_diag.scans++;
         for (int i = 0; i < ADC_NUM_SLOTS; i++) {
