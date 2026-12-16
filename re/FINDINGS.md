@@ -34,8 +34,8 @@ Package pin numbers come from the datasheet. Port function is the configuration 
 | 6 | P0.3 | Analog ADC_CH7. Sampled into DAT6, never read. | [C] |
 | 7 | P0.4 | Not configured. **B2:** digital input with no pull, not read. | [C] |
 | 8 | P0.5 | **Charger-connected sense**, analog ADC_CH9. Threshold 461 counts ≈ 0.81 V. | [C] config + `FUN_00001480`. Function [I]. **B2:** not configured. |
-| 9 | P0.6 | Input, AF4 = UART1_RX. UART1 is never initialised, so unused. | [C] |
-| 10 | P0.7 | Output, AF4 = UART1_TX. Unused. | [C] |
+| 9 | P0.6 | Input, AF4 = UART1_RX. UART1 is never initialised, so unused. **Board (traced 2026-12-14):** master: through a 1 kΩ resistor to a node shared with pin 10's resistor (a single-wire, half-duplex UART port), destination not traced yet. Slave: to unpopulated pads leading to the wireless-module area. | [C] |
+| 10 | P0.7 | Output, AF4 = UART1_TX. Unused. **Board:** master: 1 kΩ to the same node as pin 9. Slave: unpopulated pads to the wireless-module area. | [C] |
 | 11 | P2.11 | GPIO output. **B1:** always low. **B2:** indicator LED. | [C] writes; [I] function |
 | 12 | P2.12 | Same as P2.11. | [C]/[I] |
 | 13 | P0.11 | GPIO output, **LED group** (toggles together with P3.10, P3.11, P2.2, P2.3) | [C] `FUN_000026b8`/`FUN_00002718`; [I] LED |

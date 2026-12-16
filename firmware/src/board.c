@@ -1,4 +1,4 @@
-/* Board support: clocks, pins, UART0 console, SysTick millisecond counter. */
+/* Board support: clocks, pins, interrupt-driven UART0, SysTick millisecond counter. */
 #include "board.h"
 
 #include "lks32mc08x.h"
@@ -7,7 +7,15 @@
 
 #define MCPWM_MOE (1u << 6)
 #define UART_STT_TX_EMPTY (1u << 0)
-#define UART_IF_RX_DONE (1u << 1)
+#define UART_IF_RX_DONE   (1u << 1)
+#define UART_IF_TX_EMPTY  (1u << 2) /* transmit buffer empty */
+
+/* Pins held high through the peripheral reset: the latch, on the master only. */
+#if BOARD_ROLE_SLAVE
+#define GPIO3_KEEP_HIGH 0u
+#else
+#define GPIO3_KEEP_HIGH LATCH_PIN
+#endif
 
 static volatile uint32_t s_millis;
 
@@ -39,11 +47,6 @@ void board_outputs_off(void)
     GPIO1_PDO &= ~(uint32_t)PWM_PINS;
 }
 
-void board_latch_hold(void)
-{
-    GPIO_SetBits(LATCH_PORT, LATCH_PIN);
-}
-
 static void pins_out(GPIO_TypeDef *port, uint32_t pins)
 {
     GPIO_InitTypeDef g;
@@ -57,7 +60,7 @@ static void pins_out(GPIO_TypeDef *port, uint32_t pins)
  * (observed: after SYSRESETREQ the previous program's MCPWM config, AF3 on the PWM
  * pins and stray GPIO outputs were all still live). So put every peripheral and
  * every pin into a known state explicitly, keeping the power latch (P3.2) high
- * throughout so the master board doesn't drop its own supply.
+ * throughout on the master so it doesn't drop its own supply.
  * The analog/PLL registers are left to clocks_init(): clearing SYS_AFE_REG5 while
  * running from the PLL would stop the clock. */
 static void gpio_port_reset(volatile uint32_t *base, uint32_t keep_out_high)
@@ -85,7 +88,7 @@ static void peripherals_reset(void)
     gpio_port_reset((volatile uint32_t *)GPIO0_BASE, 0);
     gpio_port_reset((volatile uint32_t *)GPIO1_BASE, 0);
     gpio_port_reset((volatile uint32_t *)GPIO2_BASE, 0);
-    gpio_port_reset((volatile uint32_t *)GPIO3_BASE, LATCH_PIN);
+    gpio_port_reset((volatile uint32_t *)GPIO3_BASE, GPIO3_KEEP_HIGH);
 }
 
 static void clocks_init(void)
@@ -126,9 +129,13 @@ static void uart_init(void)
     u.StopBits = UART_STOPBITS_1b;
     u.FirstSend = UART_FIRSTSEND_LSB;
     u.ParityMode = UART_Parity_NO;
-    u.IRQEna = 0; /* polled for now */
+    u.IRQEna = UART_IRQEna_RcvOver; /* TX-empty is enabled only while sending */
     UART_Init(UART0, &u);
     UART0_IF = 0xFF;
+
+    /* Below the motor ISR (priority 0), which must never wait. */
+    NVIC_SetPriority(UART0_IRQn, 1);
+    NVIC_EnableIRQ(UART0_IRQn);
 }
 
 void board_init(void)
@@ -138,9 +145,11 @@ void board_init(void)
     /* Power stage safe before anything else. */
     board_outputs_off();
 
-    /* Hold the power latch as early as possible (master board; harmless on the slave). */
+#if !BOARD_ROLE_SLAVE
+    /* Hold the power latch as early as possible. */
     GPIO3_PDO |= LATCH_PIN;
     GPIO3_POE |= LATCH_PIN;
+#endif
 
     /* Don't trust reset values: a soft/watchdog reset leaves peripherals configured. */
     peripherals_reset();
@@ -157,6 +166,15 @@ void board_init(void)
     g.GPIO_Pin = HALL_PINS;
     g.GPIO_Mode = GPIO_Mode_IN;
     GPIO_Init(HALL_PORT, &g);
+
+#if BOARD_ROLE_SLAVE
+    /* Supply supervisor output: digital input with pull-up. */
+    GPIO_StructInit(&g);
+    g.GPIO_Pin = SUPPLY_FAULT_PIN;
+    g.GPIO_Mode = GPIO_Mode_IN;
+    g.GPIO_PuPd = GPIO_PuPd_UP;
+    GPIO_Init(GPIO0, &g);
+#endif
 
     /* LED group 1. */
     pins_out(GPIO0, LED_P0_PINS);
@@ -188,55 +206,97 @@ uint32_t board_hall(void)
     return (GPIO2_PDI >> HALL_SHIFT) & 7u;
 }
 
-void uart_putc(char c)
+int board_supply_fault(void)
 {
-    uint32_t start = s_millis;
-    while (!(UART0_STT & UART_STT_TX_EMPTY)) {
-        if (s_millis - start > 5u) {
-            return; /* never hang the main loop on the console */
+#if BOARD_ROLE_SLAVE
+    return (GPIO0_PDI & SUPPLY_FAULT_PIN) ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
+/* ---- UART0: ring buffers filled/drained by the interrupt ----
+ * Single producer / single consumer per ring: indices are free-running and only
+ * written by one side each, so no locking is needed except to start a transmission. */
+#define UART_RX_SIZE 256u /* powers of two */
+#define UART_TX_SIZE 256u
+
+static volatile uint8_t s_rx[UART_RX_SIZE];
+static volatile uint32_t s_rx_head, s_rx_tail; /* head: ISR, tail: main */
+static volatile uint32_t s_rx_overruns;
+static volatile uint8_t s_tx[UART_TX_SIZE];
+static volatile uint32_t s_tx_head, s_tx_tail; /* head: main, tail: ISR */
+static volatile uint8_t s_tx_busy;            /* TX-empty interrupt enabled */
+
+void UART0_IRQHandler(void)
+{
+    uint32_t f = UART0_IF;
+
+    if (f & UART_IF_RX_DONE) {
+        UART0_IF = UART_IF_RX_DONE;
+        uint8_t b = (uint8_t)(UART0_BUFF & 0xFFu);
+        uint32_t h = s_rx_head;
+        if (h - s_rx_tail < UART_RX_SIZE) {
+            s_rx[h % UART_RX_SIZE] = b;
+            s_rx_head = h + 1u;
+        } else {
+            s_rx_overruns++;
         }
     }
-    UART0_BUFF = (uint8_t)c;
-}
-
-void uart_puts(const char *s)
-{
-    while (*s) {
-        if (*s == '\n') {
-            uart_putc('\r');
+    if ((f & UART_IF_TX_EMPTY) && s_tx_busy) {
+        UART0_IF = UART_IF_TX_EMPTY;
+        uint32_t t = s_tx_tail;
+        if (t != s_tx_head) {
+            UART0_BUFF = s_tx[t % UART_TX_SIZE];
+            s_tx_tail = t + 1u;
+        } else {
+            UART0_IE &= ~UART_IRQEna_SendBuffEmpty;
+            s_tx_busy = 0;
         }
-        uart_putc(*s++);
     }
-}
-
-void uart_put_u32(uint32_t v)
-{
-    char buf[11];
-    int i = 10;
-    buf[i] = 0;
-    do {
-        buf[--i] = (char)('0' + v % 10u);
-        v /= 10u;
-    } while (v && i > 0);
-    uart_puts(&buf[i]);
-}
-
-void uart_put_hex32(uint32_t v)
-{
-    static const char hex[] = "0123456789abcdef";
-    char buf[11] = {'0', 'x'};
-    for (int i = 0; i < 8; i++) {
-        buf[2 + i] = hex[(v >> (28 - 4 * i)) & 0xFu];
-    }
-    buf[10] = 0;
-    uart_puts(buf);
 }
 
 int uart_getc(void)
 {
-    if (UART0_IF & UART_IF_RX_DONE) {
-        UART0_IF = UART_IF_RX_DONE;
-        return (int)(UART0_BUFF & 0xFFu);
+    uint32_t t = s_rx_tail;
+    if (t == s_rx_head) {
+        return -1;
     }
-    return -1;
+    int c = s_rx[t % UART_RX_SIZE];
+    s_rx_tail = t + 1u;
+    return c;
+}
+
+int uart_write(const uint8_t *p, uint32_t n)
+{
+    uint32_t h = s_tx_head;
+    if (UART_TX_SIZE - (h - s_tx_tail) < n) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        s_tx[(h + i) % UART_TX_SIZE] = p[i];
+    }
+    s_tx_head = h + n;
+
+    /* Mask only the UART interrupt: the motor ISR must never be held off. */
+    NVIC_DisableIRQ(UART0_IRQn);
+    if (!s_tx_busy) {
+        s_tx_busy = 1;
+        if (UART0_STT & UART_STT_TX_EMPTY) {
+            /* idle: send the first byte by hand; its TX-empty interrupt sends the rest */
+            uint32_t t = s_tx_tail;
+            UART0_IF = UART_IF_TX_EMPTY;
+            UART0_BUFF = s_tx[t % UART_TX_SIZE];
+            s_tx_tail = t + 1u;
+        }
+        /* otherwise the byte still in the buffer raises TX-empty when it moves out */
+        UART0_IE |= UART_IRQEna_SendBuffEmpty;
+    }
+    NVIC_EnableIRQ(UART0_IRQn);
+    return 0;
+}
+
+uint32_t uart_rx_overruns(void)
+{
+    return s_rx_overruns;
 }

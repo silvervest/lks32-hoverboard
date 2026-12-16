@@ -88,9 +88,11 @@ static void on_edge(struct angle_state *s)
     if (delta == 1 || delta == -5) {
         s->dir = 1;
         s->odom++;
+        s->odom_abs++;
     } else if (delta == -1 || delta == 5) {
         s->dir = 0;
         s->odom--;
+        s->odom_abs++;
     } else {
         s->bad_steps++;
     }

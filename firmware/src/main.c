@@ -1,17 +1,21 @@
-/* lks32-wheel firmware, phase F3: bring-up, diagnostics, the motor drive with
- * interpolated hall angle and Id loop, speed control and odometry.
+/* lks32-wheel firmware, phase F4: the F3 motor drive (interpolated hall angle, Id
+ * loop, speed control, odometry) plus a host interface on the UART.
  *
- * - Holds the power latch, blinks LED group 1 at 2 Hz.
+ * - Master build: holds the power latch. Slave build: no latch, no battery sense,
+ *   watches the supply supervisor instead (board.h).
+ * - Blinks LED group 1 at 2 Hz.
  * - Every 1 ms: copies the latest PWM-synchronised ADC scan, samples the halls and
  *   runs the motor supervisor (motor.c).
- * - Diagnostics live in g_diag (RAM), read over SWD by tools/lksdiag.py without
- *   halting the core; the motor is commanded through g_mcmd (tools/lksmotor.py).
- * - UART0 (link connector, 115200 8N1): banner + a short status line every 500 ms.
+ * - UART0 (link connector, 115200 8N1): VESC protocol subset for OpenMower (vesc.c).
+ * - Diagnostics live in g_diag / g_mstat / g_vesc (RAM), read over SWD by the tools
+ *   without halting the core; the motor can also be commanded over SWD (g_mcmd,
+ *   tools/lksmotor.py). Don't use both hosts at once.
  * - Motor outputs are enabled only on an explicit host command.
  */
 #include "adc.h"
 #include "board.h"
 #include "motor.h"
+#include "vesc.h"
 
 #include "lks32mc08x.h"
 
@@ -51,7 +55,7 @@ static int32_t avg_acc[ADC_NUM_SLOTS];
 static uint32_t avg_n;
 
 /* The ADC converts once per PWM period (64 us). If the main loop is held up
- * (e.g. the blocking console print) two ticks can land within one period and
+ * (e.g. by a long debug read or a burst of protocol work) two ticks can land within one period and
  * the second sees no new conversion. Reuse the last good scan for up to
  * ADC_STALE_MAX ticks; only then report the ADC as stopped. */
 #define ADC_STALE_MAX 2u
@@ -129,11 +133,8 @@ int main(void)
     g_diag.hall_state = board_hall();
     g_diag.magic = DIAG_MAGIC;
 
-    uart_puts("\nlks32-wheel F3 " FW_VERSION "\n");
-
     uint32_t last_ms = board_millis();
     uint32_t next_blink = 0;
-    uint32_t next_status = 0;
     int led = 0;
 
     for (;;) {
@@ -151,24 +152,6 @@ int main(void)
             board_leds(led);
         }
 
-        if ((int32_t)(now - next_status) >= 0) {
-            next_status = now + 500u;
-            uart_puts("t=");
-            uart_put_u32(now);
-            uart_puts(" vbat=");
-            uart_put_u32((uint32_t)(g_diag.avg_x16[ADC_VBAT] >> 4));
-            uart_puts(" hall=");
-            uart_put_u32(g_diag.hall_state);
-            uart_puts(" pos=");
-            uart_put_u32((uint32_t)g_diag.hall_position);
-            uart_puts("\n");
-        }
-
-        int c = uart_getc();
-        if (c >= 0) {
-            uart_puts("rx '");
-            uart_putc((char)c);
-            uart_puts("'\n");
-        }
+        vesc_poll();
     }
 }

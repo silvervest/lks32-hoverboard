@@ -24,8 +24,22 @@
 #define MOTOR_GAIN_MAX             1000  /* sanity limit on the speed-loop parameters */
 #define MOTOR_IBUS_LIMIT_COUNTS    51    /* ~1.5 A average bus current (~34 counts/A) */
 #define MOTOR_OC_CONFIRM_MS        5
-#define MOTOR_VBAT_MIN_COUNTS      477   /* 17.5 V */
+#define MOTOR_VBAT_MIN_COUNTS      477   /* 17.5 V (master only: the slave has no battery sense) */
 #define MOTOR_VBAT_MAX_COUNTS      816   /* 30.0 V */
+#define MOTOR_SUPPLY_FAULT_MS      8     /* slave: supervisor high this long -> fault */
+
+/* Default speed-loop gains for host speed requests (bench-tuned in F3, no load). */
+#define MOTOR_KP_X10_DEFAULT       20
+#define MOTOR_KI_DEFAULT           20
+#define MOTOR_FF_DEFAULT           50
+
+/* Wheel: the 160 mm hub motor wears a printed tyre sized to the mower's stock
+ * 8" (203 mm) rear wheels, so the cutting-height geometry is unchanged.
+ * 90 hall edges per turn -> 141 edges per metre. Re-measure the rolled
+ * circumference once the tyre is printed (same figure in tools/lksmotor.py
+ * and tools/lksvesc.py). */
+#define MOTOR_WHEEL_DIAMETER_MM    203
+#define MOTOR_POLE_PAIRS           15
 
 /* Wheel speed from the electrical period (PWM periods of 64 us, 15 pole pairs):
  * rpm = 60 / (per * 64e-6 * 15) = 62500 / per */
@@ -52,6 +66,7 @@ enum motor_fault {
     MF_OVERSPEED   = 1u << 5,
     MF_BAD_CMD     = 1u << 6,
     MF_ADC         = 1u << 8,
+    MF_SUPPLY      = 1u << 9,  /* slave: supply supervisor reports low supply */
 };
 
 /* Written by the host. A new command takes effect when seq changes. */
@@ -103,5 +118,13 @@ void motor_init(void);
 /* Call once per millisecond from the main loop with the latest ADC scan
  * (NULL if the scan failed, which stops the motor). */
 void motor_tick_1ms(const int16_t *adc);
+
+/* Host interface (main-loop context, e.g. the UART protocol). Submits a closed-loop
+ * speed command through g_mcmd exactly as an SWD host would, with the default
+ * gains, and counts as a keepalive. rpm_x10 is clamped to +-MOTOR_RPM_X10_MAX.
+ * clear_faults: clear latched faults first (the caller decides when that is safe). */
+void motor_request_speed(int32_t rpm_x10, int clear_faults);
+/* Latest battery reading in ADC counts (master; 0 on the slave). */
+int32_t motor_vbat_counts(void);
 
 #endif

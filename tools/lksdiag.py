@@ -20,7 +20,7 @@ from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import SymbolTableSection
 from pyocd.core.helpers import ConnectHelper
 
-DEFAULT_ELF = Path(__file__).resolve().parents[1] / "firmware" / "build" / "lks32_wheel.elf"
+DEFAULT_ELF = Path(__file__).resolve().parents[1] / "firmware" / "build" / "lks32_wheel_master.elf"
 DIAG_MAGIC = 0x47414944
 LAYOUT_V1 = "<IIIII10hh2x10iIiIIII32sI"
 MV_PER_COUNT = 3600.0 / 2048.0  # +-3.6 V full scale, 12-bit signed

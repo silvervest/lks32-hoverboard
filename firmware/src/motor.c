@@ -306,6 +306,12 @@ static int32_t s_acc_a, s_acc_b, s_acc_bus;
 static uint32_t s_oc_count;
 static uint32_t s_edges_window_start, s_edges_at_window;
 
+#if BOARD_ROLE_SLAVE
+static uint32_t s_supply_high_ms; /* consecutive ms the supervisor reads high */
+#else
+static int32_t s_vbat;            /* latest battery reading, counts */
+#endif
+
 /* speed loop (ours) */
 static uint32_t s_mode;
 static int32_t s_rpm_target, s_kp_x10, s_ki, s_ff;
@@ -449,6 +455,17 @@ void motor_tick_1ms(const int16_t *adc)
     g_mstat.full = g_ang.full;
     g_mstat.vd = s_vd;
     g_mstat.id = s_id;
+#if BOARD_ROLE_SLAVE
+    if (board_supply_fault()) {
+        if (s_supply_high_ms < MOTOR_SUPPLY_FAULT_MS) s_supply_high_ms++;
+    } else {
+        s_supply_high_ms = 0;
+    }
+#else
+    if (adc) {
+        s_vbat = adc[ADC_VBAT];
+    }
+#endif
 
     if (s_arm == ARM_OFF) {
         s_mode = MOTOR_IDLE;
@@ -462,6 +479,14 @@ void motor_tick_1ms(const int16_t *adc)
         fault(MF_ADC);
         return;
     }
+#if BOARD_ROLE_SLAVE
+    /* No battery sense here: the master measures the pack, and the host stops
+     * both wheels on a master voltage fault. */
+    if (s_supply_high_ms >= MOTOR_SUPPLY_FAULT_MS) {
+        fault(MF_SUPPLY);
+        return;
+    }
+#else
     if (adc[ADC_VBAT] < MOTOR_VBAT_MIN_COUNTS) {
         fault(MF_UNDERVOLT);
         return;
@@ -470,6 +495,7 @@ void motor_tick_1ms(const int16_t *adc)
         fault(MF_OVERVOLT);
         return;
     }
+#endif
 
     if (s_arm == ARM_OFFSET) {
         /* TH=0 (low sides on): settle 20 ms, then average 32 samples */
@@ -539,4 +565,33 @@ void motor_tick_1ms(const int16_t *adc)
     }
     g_mstat.vq_applied = v;
     s_vq = v;
+}
+
+/* ---- host interface ---- */
+
+void motor_request_speed(int32_t rpm_x10, int clear_faults)
+{
+    if (rpm_x10 > MOTOR_RPM_X10_MAX) rpm_x10 = MOTOR_RPM_X10_MAX;
+    if (rpm_x10 < -MOTOR_RPM_X10_MAX) rpm_x10 = -MOTOR_RPM_X10_MAX;
+
+    g_mcmd.magic = MOTOR_CMD_MAGIC;
+    g_mcmd.mode = MOTOR_SPEED;
+    g_mcmd.vq = 0;
+    g_mcmd.rpm_x10 = rpm_x10;
+    g_mcmd.kp_x10 = MOTOR_KP_X10_DEFAULT;
+    g_mcmd.ki = MOTOR_KI_DEFAULT;
+    g_mcmd.ff_vq = MOTOR_FF_DEFAULT;
+    g_mcmd.flags = 0;
+    g_mcmd.clear_faults = clear_faults ? 1u : 0u;
+    g_mcmd.keepalive++;
+    g_mcmd.seq++;
+}
+
+int32_t motor_vbat_counts(void)
+{
+#if BOARD_ROLE_SLAVE
+    return 0;
+#else
+    return s_vbat;
+#endif
 }

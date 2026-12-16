@@ -12,7 +12,8 @@
  *     Id loop off.
  *   - Modulation angle = accumulator + 18 deg (reverse) / 40 deg (forward), or
  *     sector centre + 29 deg for the first two edges after a start or reversal.
- *   - A signed odometer counts edges (+ forward, - reverse). */
+ *   - A signed odometer counts edges (+ forward, - reverse), and an absolute one
+ *     counts every valid edge. */
 #ifndef ANGLE_H
 #define ANGLE_H
 
@@ -55,6 +56,7 @@ struct angle_state {
     uint8_t pad[2];
     int32_t odom;      /* +1 per forward edge, -1 per reverse edge */
     uint32_t bad_steps;/* edges that skipped a sector */
+    uint32_t odom_abs; /* +1 per valid edge in either direction */
 };
 
 extern struct angle_state g_ang;

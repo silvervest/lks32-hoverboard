@@ -30,7 +30,7 @@ from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import SymbolTableSection
 from pyocd.core.helpers import ConnectHelper
 
-DEFAULT_ELF = Path(__file__).resolve().parents[1] / "firmware" / "build" / "lks32_wheel.elf"
+DEFAULT_ELF = Path(__file__).resolve().parents[1] / "firmware" / "build" / "lks32_wheel_master.elf"
 
 CMD_MAGIC = 0x4D434D44
 CMD_FMT = "<IIIIiIiiiiI"                         # struct motor_cmd
@@ -42,7 +42,7 @@ FAULTS = {0: "TIMEOUT", 1: "OVERCURRENT", 2: "UNDERVOLT", 3: "OVERVOLT", 4: "HAL
           5: "OVERSPEED", 6: "BAD_CMD", 8: "ADC"}
 IBUS_COUNTS_PER_A = 34.0   # computed from the traced gain; to be confirmed on the bench
 EDGES_PER_REV = 90
-WHEEL_DIAMETER_M = 0.160
+WHEEL_DIAMETER_M = 0.203  # hub motor + printed tyre, sized to the mower's stock 8" wheels
 
 DEFAULT_KP, DEFAULT_KI, DEFAULT_FF = 2.0, 20, 50
 

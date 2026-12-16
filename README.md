@@ -199,9 +199,11 @@ python tools/lksflash.py read my_board_stock.bin
 ```sh
 cmake -S firmware -B firmware/build -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel
 cmake --build firmware/build            # arm-none-eabi-gcc from PATH, or set ARM_GCC_ROOT
-python tools/lksflash.py write firmware/build/lks32_wheel.bin
+python tools/lksflash.py write firmware/build/lks32_wheel_master.bin   # or _slave.bin on the slave board
 python tools/lksdiag.py --watch 10      # ADC scans ~1000/s, hall state, etc.
 ```
+
+The build makes one image per board role. **Master:** holds the power latch and checks battery voltage. **Slave:** no latch, no battery sense; it stops if its supply supervisor (P0.13) reports a low supply. The SWD tools default to the master ELF; pass `--elf firmware/build/lks32_wheel_slave.elf` for a slave.
 
 **Restore stock at any time:**
 ```sh

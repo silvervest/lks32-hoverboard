@@ -7,9 +7,21 @@
 /* System clock: PLL from internal 4 MHz RC. */
 #define BOARD_MCLK_HZ 96000000u
 
+/* Board role, chosen at build time (CMake builds one image per role).
+ *   Master: power latch on P3.2, battery divider on P0.13.
+ *   Slave:  powered from the master over the link's 12 V pin; no latch (P3.2 not
+ *           connected); P0.13 is a digital supply-good input from a supervisor on
+ *           the slave's own 5 V rail (high = supply low), no battery sense. */
+#ifndef BOARD_ROLE_SLAVE
+#define BOARD_ROLE_SLAVE 0
+#endif
+
 /* Power self-hold latch (master board): P3.2 high keeps the board powered. */
 #define LATCH_PORT GPIO3
 #define LATCH_PIN  GPIO_Pin_2
+
+/* Slave supply supervisor output (P0.13): reads high when the supply is low. */
+#define SUPPLY_FAULT_PIN GPIO_Pin_13
 
 /* MCPWM outputs on P1.4..P1.9 (AF3) into 3x CSC4161 half-bridge drivers.
  * Inputs are active-high with internal pull-downs, and HIN=LIN=1 gives both off.
@@ -46,15 +58,15 @@
 
 void board_init(void);
 void board_outputs_off(void);
-void board_latch_hold(void);
 void board_leds(int on);
 uint32_t board_hall(void);
 uint32_t board_millis(void);
+/* Slave only: 1 while the supply supervisor reports a low supply (P0.13 high). */
+int board_supply_fault(void);
 
-void uart_putc(char c);
-void uart_puts(const char *s);
-void uart_put_u32(uint32_t v);
-void uart_put_hex32(uint32_t v);
-int uart_getc(void); /* -1 if nothing received */
+/* UART0, interrupt driven, never blocks. */
+int uart_getc(void);                          /* -1 if nothing received */
+int uart_write(const uint8_t *p, uint32_t n); /* all or nothing: 0 ok, -1 no room */
+uint32_t uart_rx_overruns(void);              /* bytes lost to a full RX buffer */
 
 #endif
