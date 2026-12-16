@@ -343,9 +343,15 @@ static int32_t speed_pi(int32_t target, int32_t meas)
         return 0;
     }
     int32_t err = target - meas;                       /* 0.1 rpm */
+    /* feed-forward: static (friction) + back-EMF that grows with speed */
     int32_t ff = target > 0 ? s_ff : (target < 0 ? -s_ff : 0);
-    int32_t p = (s_kp_x10 * err) / 100;                /* Vq */
-    int32_t i = s_spd_int + (s_ki * err) / 10;         /* milli-Vq per ms */
+    ff += (target * MOTOR_KV_FF_X1000) / 10000;        /* target is 0.1 rpm */
+    /* gain schedule: gentler at low speed, where the reading lags more */
+    int32_t sched = target < 0 ? -target : target;
+    if (sched > MOTOR_GAIN_SCHED_X10) sched = MOTOR_GAIN_SCHED_X10;
+    if (sched < MOTOR_GAIN_SCHED_MIN_X10) sched = MOTOR_GAIN_SCHED_MIN_X10;
+    int32_t p = (s_kp_x10 * err * sched) / (100 * MOTOR_GAIN_SCHED_X10);   /* Vq */
+    int32_t i = s_spd_int + (s_ki * err * sched) / (10 * MOTOR_GAIN_SCHED_X10); /* milli-Vq per ms */
     const int32_t imax = MOTOR_VQ_MAX * 1000;
     if (i > imax) i = imax;
     if (i < -imax) i = -imax;

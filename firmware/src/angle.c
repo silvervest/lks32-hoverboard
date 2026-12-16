@@ -37,6 +37,21 @@ static const uint16_t tab_dir0[6][6] = {
 struct angle_state g_ang;
 static uint16_t ring[6]; /* edge intervals */
 
+/* May the accumulator run on to the sector's exit edge? Always above low speed.
+ * At low speed only once the speed is known (6 edge intervals in the ring, 6 edges
+ * in this direction) and the wheel isn't slowing sharply (period grew by more than
+ * 1/8 at the last edge); otherwise it waits at the sector centre. Running to the
+ * exit keeps the drive angle moving smoothly between edges instead of stalling
+ * mid-sector and jumping at each edge; each edge still resets it to the true
+ * position, so the error stays within one sector. */
+static int run_to_exit(const struct angle_state *s)
+{
+    if (!s->low) {
+        return 1;
+    }
+    return s->full && s->nsame > 5 && (int32_t)s->dper * 8 <= (int32_t)s->per;
+}
+
 void angle_init(uint32_t hall)
 {
     struct angle_state *s = &g_ang;
@@ -165,8 +180,8 @@ static void on_edge(struct angle_state *s)
             }
         }
 
-        if (!s->low) {
-            if (s->per < PER_FAST && s->full) {
+        if (run_to_exit(s)) {
+            if (!s->low && s->per < PER_FAST && s->full) {
                 s->lim = s->over;
                 /* snap back if the accumulator is outside the window around the edge */
                 if (s->dir == 0) {
@@ -215,11 +230,12 @@ static void on_edge(struct angle_state *s)
 static void advance(struct angle_state *s)
 {
     uint32_t acc = s->acc, step = s->step, lim = s->lim;
+    int run = run_to_exit(s);
 
     if (s->dir == 0) {
         if (s->sector == 1) {
             if (!s->wrap_a) {
-                if (!s->low) {
+                if (run) {
                     if (acc < step) s->wrap_a = 1;
                     acc -= step;
                 } else if (step + 0x1555u < acc) {
@@ -236,7 +252,7 @@ static void advance(struct angle_state *s)
             }
         } else if (!s->wrap_b) {
             if (lim + step < acc) acc -= step; else acc = lim;
-        } else if (!s->low) {
+        } else if (run) {
             if (acc < step) s->wrap_b = 0;
             acc -= step;
         } else if (lim + step < acc) {
@@ -247,7 +263,7 @@ static void advance(struct angle_state *s)
     } else {
         if (s->sector == 6) {
             if (!s->wrap_a) {
-                if (!s->low) {
+                if (run) {
                     if ((int32_t)(0xFFFFu - step) < (int32_t)acc) s->wrap_a = 1;
                     acc += step;
                 } else if ((int32_t)acc < (int32_t)(0xEAAAu - step)) {
@@ -264,7 +280,7 @@ static void advance(struct angle_state *s)
             }
         } else if (!s->wrap_b) {
             if ((int32_t)acc < (int32_t)lim - (int32_t)step) acc += step; else acc = lim;
-        } else if (!s->low) {
+        } else if (run) {
             if ((int32_t)(0xFFFFu - step) < (int32_t)acc) s->wrap_b = 0;
             acc += step;
         } else if ((int32_t)acc < (int32_t)lim - (int32_t)step) {
@@ -305,7 +321,7 @@ uint16_t angle_update(uint32_t hall)
         s->low = 0;
     }
     if (s->per > 0x304u || (uint32_t)s->cnt * 6u > 0x303u) {
-        s->lim = s->low ? s->centre : s->exit;
+        s->lim = run_to_exit(s) ? s->exit : s->centre;
     }
 
     advance(s);

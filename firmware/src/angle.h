@@ -7,9 +7,11 @@
  *     it sweeps 360 deg per electrical period. On each edge it is compared with the
  *     edge angle: the difference corrects the next step, and if it is outside a
  *     window around the edge it is snapped back to the edge.
- *   - A low-speed flag (hysteresis on the time since the last edge) limits the
- *     accumulator to the sector centre; the motor code also uses it to switch the
- *     Id loop off.
+ *   - A low-speed flag (hysteresis on the time since the last edge); the motor code
+ *     uses it to switch the Id loop off. At low speed the accumulator stops at the
+ *     sector centre until the speed is known (6 edges) and steady, then runs on to
+ *     the sector's exit edge like it does above low speed, so the drive angle keeps
+ *     moving between edges instead of stepping.
  *   - Modulation angle = accumulator + 18 deg (reverse) / 40 deg (forward), or
  *     sector centre + 29 deg for the first two edges after a start or reversal.
  *   - A signed odometer counts edges (+ forward, - reverse), and an absolute one

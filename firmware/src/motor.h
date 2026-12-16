@@ -32,6 +32,14 @@
 #define MOTOR_KP_X10_DEFAULT       20
 #define MOTOR_KI_DEFAULT           20
 #define MOTOR_FF_DEFAULT           50
+/* Speed feed-forward: Vq per rpm of target (x1000). From the no-load bench sweep,
+ * steady Vq = ~52 + 1.25 * rpm (5..28 rpm at 24 V); the static part is ff_vq. */
+#define MOTOR_KV_FF_X1000          1250
+/* Below this target speed the PI gains scale down in proportion to the target
+ * (floor at MOTOR_GAIN_SCHED_MIN_X10): the speed reading comes from hall-edge
+ * timing and lags more the slower the wheel turns. 0.1 rpm units. */
+#define MOTOR_GAIN_SCHED_X10       300
+#define MOTOR_GAIN_SCHED_MIN_X10   50
 
 /* Wheel: the 160 mm hub motor wears a printed tyre sized to the mower's stock
  * 8" (203 mm) rear wheels, so the cutting-height geometry is unchanged.
