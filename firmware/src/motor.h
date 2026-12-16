@@ -40,6 +40,17 @@
  * timing and lags more the slower the wheel turns. 0.1 rpm units. */
 #define MOTOR_GAIN_SCHED_X10       300
 #define MOTOR_GAIN_SCHED_MIN_X10   50
+/* Zero speed target: the speed loop stops the wheel actively for this long after
+ * the last non-zero target, then the drive holds Vq = 0 (dynamic brake). */
+#define MOTOR_STOP_ACTIVE_MS       500
+/* Active hold (MOTOR_HOLD): Vq pushes the wheel back towards the position where the
+ * hold started. Error is in hall edges (90/rev, ~7 mm at the 203 mm tyre); +-1 edge
+ * is a dead band so it doesn't chatter on an edge. The board measures only bus
+ * current, which stays small at standstill whatever the winding current, so the
+ * hold is bounded by a hard Vq cap instead. */
+#define MOTOR_HOLD_KP              15    /* Vq per edge of error beyond the dead band */
+#define MOTOR_HOLD_KD_X100         20    /* Vq per 0.1 rpm of speed, x100 (damping) */
+#define MOTOR_HOLD_VQ_MAX          60    /* of 1023: ~1.4 V at 24 V */
 
 /* Wheel: the 160 mm hub motor wears a printed tyre sized to the mower's stock
  * 8" (203 mm) rear wheels, so the cutting-height geometry is unchanged.
@@ -60,6 +71,7 @@ enum motor_mode {
     MOTOR_IDLE = 0,
     MOTOR_DRIVE = 1,   /* open loop: Vq from the command */
     MOTOR_SPEED = 2,   /* closed loop: Vq from the speed PI */
+    MOTOR_HOLD = 3,    /* active hold at the position where the hold started */
 };
 
 /* cmd.flags */
@@ -132,6 +144,11 @@ void motor_tick_1ms(const int16_t *adc);
  * gains, and counts as a keepalive. rpm_x10 is clamped to +-MOTOR_RPM_X10_MAX.
  * clear_faults: clear latched faults first (the caller decides when that is safe). */
 void motor_request_speed(int32_t rpm_x10, int clear_faults);
+/* Release the motor (outputs off, wheel freewheels) without a fault. Counts as a
+ * keepalive; the next speed request re-arms the outputs. */
+void motor_request_release(int clear_faults);
+/* Hold the wheel where it is now (MOTOR_HOLD). Counts as a keepalive. */
+void motor_request_hold(int clear_faults);
 /* Latest battery reading in ADC counts (master; 0 on the slave). */
 int32_t motor_vbat_counts(void);
 

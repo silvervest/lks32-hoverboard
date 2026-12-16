@@ -8,6 +8,8 @@
 #define COMM_FW_VERSION 0
 #define COMM_GET_VALUES 4
 #define COMM_SET_DUTY   5
+#define COMM_SET_CURRENT 6
+#define COMM_SET_HANDBRAKE 10
 
 #define SOF_SMALL 0x02
 #define SOF_LARGE 0x03
@@ -149,24 +151,49 @@ static int32_t rpm_x10_from_duty(int32_t duty_e5)
     return (duty_e5 * k) / 100000; /* |duty_e5 * k| <= 1.2e8 */
 }
 
+/* Track how long the host has been asking for no motion (zero speed or release).
+ * Returns 1 when latched faults may be cleared: after VESC_CLEAR_HOLD_MS of that. */
+static int zero_request(int is_zero)
+{
+    uint32_t now = board_millis();
+    if (!is_zero) {
+        s_zero_active = 0;
+        return 0;
+    }
+    if (!s_zero_active) {
+        s_zero_active = 1;
+        s_zero_since = now;
+    }
+    return g_mstat.faults && (now - s_zero_since >= VESC_CLEAR_HOLD_MS);
+}
+
+/* SET_DUTY: the wheel's target speed in m/s. Zero = stop, then dynamic brake. */
 static void on_set_duty(int32_t duty_e5)
 {
     g_vesc.duty_cmds++;
     g_vesc.last_duty_e5 = duty_e5;
 
     int32_t rpm = rpm_x10_from_duty(duty_e5);
-    uint32_t now = board_millis();
-    int clear = 0;
-    if (rpm == 0) {
-        if (!s_zero_active) {
-            s_zero_active = 1;
-            s_zero_since = now;
-        }
-        clear = g_mstat.faults && (now - s_zero_since >= VESC_CLEAR_HOLD_MS);
-    } else {
-        s_zero_active = 0;
+    motor_request_speed(rpm, zero_request(rpm == 0));
+}
+
+/* SET_CURRENT: only 0 is supported, meaning release the motor (freewheel), as on a
+ * VESC. Other values are ignored (no current control) and aren't a keepalive. */
+static void on_set_current(int32_t milliamps)
+{
+    if (milliamps != 0) {
+        return;
     }
-    motor_request_speed(rpm, clear);
+    g_vesc.duty_cmds++;
+    motor_request_release(zero_request(1));
+}
+
+/* SET_HANDBRAKE: hold the wheel where it is (active position hold). The value, a
+ * brake current on a VESC, is ignored: the hold strength is fixed in motor.h. */
+static void on_set_handbrake(void)
+{
+    g_vesc.duty_cmds++;
+    motor_request_hold(zero_request(1));
 }
 
 static void handle(const uint8_t *p, uint32_t n)
@@ -181,6 +208,16 @@ static void handle(const uint8_t *p, uint32_t n)
     case COMM_SET_DUTY:
         if (n >= 5) {
             on_set_duty(get32(&p[1]));
+        }
+        break;
+    case COMM_SET_CURRENT:
+        if (n >= 5) {
+            on_set_current(get32(&p[1]));
+        }
+        break;
+    case COMM_SET_HANDBRAKE:
+        if (n >= 5) {
+            on_set_handbrake();
         }
         break;
     default:

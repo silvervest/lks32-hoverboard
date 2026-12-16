@@ -12,9 +12,18 @@
  *   COMM_SET_DUTY (5)    -> int32 duty x 100000. OpenMower sends the wheel's target
  *                           speed in m/s here, so it is used as a closed-loop speed
  *                           target: duty 1.0 = 1 m/s. Each one is also the keepalive.
+ *                           Zero stops the wheel actively for 0.5 s, then holds a
+ *                           dynamic brake (zero voltage, windings shorted).
+ *   COMM_SET_CURRENT (6) -> int32 milliamps. Only 0 is supported: release the motor
+ *                           (outputs off, the wheel freewheels), as on a VESC. Also a
+ *                           keepalive. Other values are ignored.
+ *   COMM_SET_HANDBRAKE (10) -> hold the wheel where it is (active position hold,
+ *                           strength fixed in motor.h; the value is ignored). Also a
+ *                           keepalive.
  *
  * Anything else is ignored. Faults latch the outputs off; they are cleared once
- * the host has asked for zero speed continuously for VESC_CLEAR_HOLD_MS. */
+ * the host has asked for zero speed, release or hold continuously for
+ * VESC_CLEAR_HOLD_MS. */
 #ifndef VESC_H
 #define VESC_H
 

@@ -316,6 +316,21 @@ static int32_t s_vbat;            /* latest battery reading, counts */
 static uint32_t s_mode;
 static int32_t s_rpm_target, s_kp_x10, s_ki, s_ff;
 static int32_t s_spd_int; /* integrator, milli-Vq */
+static uint32_t s_last_nonzero_ms; /* last ms with a non-zero speed target */
+static int32_t s_hold_pos;         /* MOTOR_HOLD: odometer value to hold */
+
+/* MOTOR_HOLD: Vq back towards s_hold_pos, with a +-1 edge dead band and damping. */
+static int32_t hold_vq(int32_t meas_x10)
+{
+    int32_t err = s_hold_pos - g_ang.odom;   /* edges, + = pushed backwards */
+    int32_t e = 0;
+    if (err > 1) e = err - 1;
+    if (err < -1) e = err + 1;
+    int32_t vq = e * MOTOR_HOLD_KP - (meas_x10 * MOTOR_HOLD_KD_X100) / 100;
+    if (vq > MOTOR_HOLD_VQ_MAX) vq = MOTOR_HOLD_VQ_MAX;
+    if (vq < -MOTOR_HOLD_VQ_MAX) vq = -MOTOR_HOLD_VQ_MAX;
+    return vq;
+}
 
 /* Wheel speed in 0.1 rpm from the electrical period; once the time since the
  * last edge exceeds the average edge interval, use that instead so the reading
@@ -386,7 +401,7 @@ static void apply_cmd(void)
     uint32_t mode = g_mcmd.mode;
     int32_t vq = g_mcmd.vq, rpm = g_mcmd.rpm_x10;
     int32_t kp = g_mcmd.kp_x10, ki = g_mcmd.ki, ff = g_mcmd.ff_vq;
-    if (g_mcmd.magic != MOTOR_CMD_MAGIC || mode > MOTOR_SPEED ||
+    if (g_mcmd.magic != MOTOR_CMD_MAGIC || mode > MOTOR_HOLD ||
         vq > MOTOR_VQ_MAX || vq < -MOTOR_VQ_MAX ||
         rpm > MOTOR_RPM_X10_MAX || rpm < -MOTOR_RPM_X10_MAX ||
         kp < 0 || kp > MOTOR_GAIN_MAX || ki < 0 || ki > MOTOR_GAIN_MAX ||
@@ -411,6 +426,11 @@ static void apply_cmd(void)
         /* bumpless: start the integrator at the Vq already applied */
         int32_t ffs = rpm > 0 ? ff : (rpm < 0 ? -ff : 0);
         s_spd_int = (g_mstat.vq_applied - ffs) * 1000;
+    }
+    if (mode == MOTOR_HOLD && (s_mode != MOTOR_HOLD || s_arm == ARM_OFF)) {
+        /* hold here: also re-taken after the outputs were off, since the wheel
+         * may have been moved while it was released */
+        s_hold_pos = g_ang.odom;
     }
     s_mode = mode;
     if (mode == MOTOR_DRIVE) {
@@ -556,7 +576,23 @@ void motor_tick_1ms(const int16_t *adc)
     }
 
     if (s_mode == MOTOR_SPEED) {
-        s_vq_target = speed_pi(s_rpm_target, rpm);
+        if (s_rpm_target != 0) {
+            s_last_nonzero_ms = s_ms;
+        }
+        if (s_rpm_target == 0 && s_ms - s_last_nonzero_ms >= MOTOR_STOP_ACTIVE_MS) {
+            /* Dynamic brake: zero voltage with the outputs on shorts the windings,
+             * so the wheel resists motion in proportion to its speed. The speed loop
+             * isn't used here: at zero target it alternated between pushing back and
+             * letting go as the speed reading dropped to zero between slow edges. */
+            s_vq_target = 0;
+            s_spd_int = 0;
+        } else {
+            /* driving, or the first MOTOR_STOP_ACTIVE_MS of a stop: actively */
+            s_vq_target = speed_pi(s_rpm_target, rpm);
+        }
+    } else if (s_mode == MOTOR_HOLD) {
+        s_spd_int = 0;
+        s_vq_target = hold_vq(rpm);
     }
     g_mstat.vq_cmd = s_vq_target;
 
@@ -584,6 +620,36 @@ void motor_request_speed(int32_t rpm_x10, int clear_faults)
     g_mcmd.mode = MOTOR_SPEED;
     g_mcmd.vq = 0;
     g_mcmd.rpm_x10 = rpm_x10;
+    g_mcmd.kp_x10 = MOTOR_KP_X10_DEFAULT;
+    g_mcmd.ki = MOTOR_KI_DEFAULT;
+    g_mcmd.ff_vq = MOTOR_FF_DEFAULT;
+    g_mcmd.flags = 0;
+    g_mcmd.clear_faults = clear_faults ? 1u : 0u;
+    g_mcmd.keepalive++;
+    g_mcmd.seq++;
+}
+
+void motor_request_hold(int clear_faults)
+{
+    g_mcmd.magic = MOTOR_CMD_MAGIC;
+    g_mcmd.mode = MOTOR_HOLD;
+    g_mcmd.vq = 0;
+    g_mcmd.rpm_x10 = 0;
+    g_mcmd.kp_x10 = MOTOR_KP_X10_DEFAULT;
+    g_mcmd.ki = MOTOR_KI_DEFAULT;
+    g_mcmd.ff_vq = MOTOR_FF_DEFAULT;
+    g_mcmd.flags = 0;
+    g_mcmd.clear_faults = clear_faults ? 1u : 0u;
+    g_mcmd.keepalive++;
+    g_mcmd.seq++;
+}
+
+void motor_request_release(int clear_faults)
+{
+    g_mcmd.magic = MOTOR_CMD_MAGIC;
+    g_mcmd.mode = MOTOR_IDLE;
+    g_mcmd.vq = 0;
+    g_mcmd.rpm_x10 = 0;
     g_mcmd.kp_x10 = MOTOR_KP_X10_DEFAULT;
     g_mcmd.ki = MOTOR_KI_DEFAULT;
     g_mcmd.ff_vq = MOTOR_FF_DEFAULT;
